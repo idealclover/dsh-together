@@ -20,8 +20,22 @@ export type SyntheticToolPolicy =
 
 /** Presentation strategy for a hidden prompt's Harness output in DSH. */
 export type SyntheticPromptPresentation =
-  /** Hide the user prompt; stream and project the Harness output normally in Chat. */
-  | { readonly mode: 'visible' }
+  /**
+   * Hide the user prompt; stream and project the Harness output normally in Chat.
+   * When `markerTool` is supplied, immediately emit and settle a lightweight
+   * marker tool card first, then stream all subsequent reasoning, tool calls,
+   * and Markdown/UI blocks directly into the same turn.
+   */
+  | {
+    readonly mode: 'visible'
+    /** Optional lightweight marker tool card emitted before live streaming begins. */
+    readonly markerTool?: {
+      readonly toolName: string
+      readonly arguments?: Readonly<Record<string, unknown>>
+      readonly output?: string
+      readonly meta?: Readonly<Record<string, unknown>>
+    }
+  }
   /** Hide both prompt and output from DSH Chat; deliver output solely to the caller. */
   | { readonly mode: 'silent' }
   /**

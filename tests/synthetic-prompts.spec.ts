@@ -437,6 +437,30 @@ describe('FederatedHarnessRuntime turn hooks, dynamic prompts, sendHiddenPrompt,
     expect(visibleResult.stepsConsumed).toBe(1)
     expect(session.snapshotEvents().filter(e => e.type === 'user/message')).toHaveLength(0)
     expect(session.snapshotEvents().filter(e => e.type === 'assistant/message')).toHaveLength(1)
+
+    const markerResult = await ctx.federatedHarness.sendHiddenPrompt(agent, {
+      prompt: 'MARKER_TASK1',
+      presentation: {
+        mode: 'visible',
+        markerTool: {
+          toolName: 'intelligent_ui_summarize',
+          arguments: { mode: 'after-turn' },
+          output: 'Triggered.',
+          meta: { marker: true, harness: 'codex' },
+        },
+      },
+      toolPolicy: { kind: 'allowlist', tools: ['dsh_skill_read'] },
+    })
+    await turnChain
+    expect(markerResult.text).toBe('Reply:MARKER_TASK1')
+    expect(markerResult.stepsConsumed).toBe(2)
+    const calls = session.snapshotEvents().filter(e => e.type === 'tool/call')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.data.name).toBe('intelligent_ui_summarize')
+    const results = session.snapshotEvents().filter(e => e.type === 'tool/result')
+    expect(results).toHaveLength(1)
+    expect(results[0]!.data.meta).toMatchObject({ marker: true, harness: 'codex' })
+    expect(session.snapshotEvents().filter(e => e.type === 'user/message')).toHaveLength(0)
     expect(() => reopenStrictV4(session)).not.toThrow()
   })
 

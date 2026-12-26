@@ -3243,8 +3243,26 @@ export class FederatedHarnessRuntime extends Service {
         nextRevision,
         toolOnlyFinish: true,
       })
-      dshProjector.startStallTimer()
       dshProjector.begin([])
+      if (presentation.markerTool !== undefined) {
+        const marker = presentation.markerTool
+        const markerId = `synthetic-${marker.toolName}-${crypto.randomUUID()}`
+        dshProjector.accept({
+          type: 'tool-started',
+          id: markerId,
+          name: marker.toolName,
+          arguments: marker.arguments ?? {},
+          historyItem: false,
+        })
+        dshProjector.accept({
+          type: 'tool-completed',
+          id: markerId,
+          output: marker.output ?? '',
+          isError: false,
+          ...(marker.meta === undefined ? {} : { meta: marker.meta }),
+        })
+      }
+      dshProjector.startStallTimer()
     }
 
     const baseInteraction = this.interaction(
