@@ -1,6 +1,6 @@
 import { NativeTaskTracker, type NativeTaskObserver } from './native-tasks.ts'
 import { addUsage } from './token-usage.ts'
-import { separateCodexProgress, type CodexProgress } from './codex-progress.ts'
+import { separateHarnessProgress, type HarnessProgress } from './harness-progress.ts'
 import { rewriteHarnessMarkdown, type RewriteHarnessMarkdownOptions } from './markdown-links.ts'
 import {
   AssistantStreamAccumulator,
@@ -229,7 +229,7 @@ export class DshTurnProjector {
   // the last message of a Step, so content a product reports as several items
   // has to merge into that Step's single message before it is appended.
   private unflushed: ContentBlock[] = []
-  private progressBlocks: CodexProgress[] = []
+  private progressBlocks: HarnessProgress[] = []
   private published = false
   private stepNativeId: string | undefined
   private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
@@ -871,7 +871,7 @@ export class DshTurnProjector {
       this.representedCalls.add(id)
     }
     // The step's last phase alone cannot classify text from previous items.
-    if (this.harness === 'codex' && event.phase === 'commentary') {
+    if (event.phase === 'commentary') {
       for (const [index, block] of content.entries()) {
         if (block.type === 'text') this.progressBlocks.push({ id: event.id, index: this.unflushed.length + index, text: block.text })
       }
@@ -905,7 +905,7 @@ export class DshTurnProjector {
     // hold two assistant messages: this content waits for the release in
     // {@link drainWithheld}.
     if (this.tools.size > 0) return
-    const { content, codexProgress } = separateCodexProgress(this.unflushed, this.progressBlocks)
+    const { content, progress } = separateHarnessProgress(this.unflushed, this.progressBlocks)
     const nativeId = this.stepNativeId
     const phase = this.stepPhase
     const model = this.stepModel
@@ -948,7 +948,7 @@ export class DshTurnProjector {
             harness: this.harness,
             nativeMessageId: nativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
             phase,
-            ...(codexProgress === undefined ? {} : { codexProgress }),
+            ...(progress === undefined ? {} : { progress }),
             ...(this.options.effort === undefined ? {} : { effort: this.options.effort }),
           },
         },

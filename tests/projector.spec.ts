@@ -12,7 +12,7 @@ import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { DshTurnProjector, rewriteCodexCitations, streamForContent } from '../src/projector.ts'
 import { testSession } from './harness.ts'
 import { deterministicDigest, renderTranscript } from '../src/handoff-v2.ts'
-import { transcriptContent } from '../src/codex-progress.ts'
+import { harnessProgressOf, transcriptContent } from '../src/harness-progress.ts'
 import { ClaudeMessageMapper } from '../src/providers/claude-protocol.ts'
 
 /**
@@ -456,9 +456,9 @@ describe('DshTurnProjector', () => {
       { type: 'tool-call', id: 'codex:cmd-1', name: 'codex.command_execution' },
     ])
     expect(messages[0]!.data.message.source.replayState).toMatchObject({
-      codexProgress: [{ id: 'narration', index: 0, text: 'Reading the file now.' }],
+      progress: [{ id: 'narration', index: 0, text: 'Reading the file now.' }],
     })
-    expect(messages[1]!.data.message.source.replayState).not.toHaveProperty('codexProgress')
+    expect(messages[1]!.data.message.source.replayState).not.toHaveProperty('progress')
     expect(renderTranscript(restored)).toContain('Reading the file now.')
     expectAdjacentCallResults(messageShape(restored))
     const order = session.snapshotEvents().map(event => event.type)
@@ -488,7 +488,7 @@ describe('DshTurnProjector', () => {
     expect(message.content).toEqual([{ type: 'text', text: 'Answer.' }])
     expect(message.source.replayState).toMatchObject({
       phase: 'final', nativeMessageId: 'c',
-      codexProgress: [
+      progress: [
         { id: 'a', index: 0, text: 'First update.' },
         { id: 'b', index: 1, text: 'Second update.' },
       ],
@@ -537,21 +537,121 @@ describe('DshTurnProjector', () => {
     session.append('turn/end', { turn: 1, reason: { kind: reason } })
     const row = reopen(session).snapshotEvents().find(event => event.type === 'assistant/message')
     expect(row?.data.message.content).toEqual([{ type: 'text', text: 'Still checking.' }])
-    expect(row?.data.message.source.replayState).not.toHaveProperty('codexProgress')
+    expect(row?.data.message.source.replayState).not.toHaveProperty('progress')
   })
 
-  it('preserves commentary from other harnesses as ordinary text', () => {
+  it('separates explicit commentary from ACP harnesses such as Antigravity while keeping reasoning and tools', () => {
+    const session = testSession('/tmp', 'antigravity-progress')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'antigravity', 'gemini-4-neon')
+    projector.begin([user('inspect')])
+    projector.accept({
+      type: 'assistant',
+      id: 'acp:1:0',
+      phase: 'commentary',
+      content: [
+        { type: 'reasoning', text: 'Need to inspect the repo.' },
+        { type: 'text', text: '读取仓库文件以确认实现。' },
+      ],
+    })
+    projector.accept({ type: 'tool-started', id: 'acp:1:call-1', name: 'read', arguments: { path: 'src/projector.ts' } })
+    projector.accept({ type: 'tool-completed', id: 'acp:1:call-1', output: 'ok', isError: false })
+    projector.accept({
+      type: 'assistant',
+      id: 'acp:1:1',
+      phase: 'final',
+      content: [
+        { type: 'reasoning', text: 'Ready to answer.' },
+        { type: 'text', text: '最终结论。' },
+      ],
+    })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const restored = reopen(session)
+    const messages = restored.snapshotEvents().filter(event => event.type === 'assistant/message')
+    expect(messages).toHaveLength(2)
+    expect(messages[0]!.data.message.content).toMatchObject([
+      { type: 'reasoning', text: 'Need to inspect the repo.' },
+      { type: 'tool-call', id: 'antigravity:acp:1:call-1', name: 'read' },
+    ])
+    expect(messages[0]!.data.message.source.replayState).toMatchObject({
+      harness: 'antigravity',
+      phase: 'commentary',
+      progress: [{ id: 'acp:1:0', index: 1, text: '读取仓库文件以确认实现。' }],
+    })
+    expect(messages[1]!.data.message.content).toEqual([
+      { type: 'reasoning', text: 'Ready to answer.' },
+      { type: 'text', text: '最终结论。' },
+    ])
+    expect(messages[1]!.data.message.source.replayState).not.toHaveProperty('progress')
+    expect(transcriptContent(messages[0]!.data.message)).toMatchObject([
+      { type: 'reasoning', text: 'Need to inspect the repo.' },
+      { type: 'text', text: '读取仓库文件以确认实现。' },
+      { type: 'tool-call', id: 'antigravity:acp:1:call-1', name: 'read' },
+    ])
+    expect(renderTranscript(restored)).toContain('读取仓库文件以确认实现。')
+    expect(deterministicDigest(restored)).toContain('## Newest assistant answer\n最终结论。')
+  })
+
+  it('retains Antigravity commentary when a steered step has reasoning but no tool call or answer', () => {
+    const session = testSession('/tmp', 'antigravity-steered-narration')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'antigravity', 'gemini-4-neon')
+    projector.begin([user('go')])
+    projector.accept({
+      type: 'assistant',
+      id: 'acp:1:0',
+      phase: 'commentary',
+      content: [
+        { type: 'reasoning', text: 'Thinking.' },
+        { type: 'text', text: '先看一下。' },
+      ],
+    })
+    projector.accept({ type: 'run-settled', phase: 'commentary' })
+    projector.accept({ type: 'assistant', id: 'acp:1:redirect-1:1', phase: 'final', content: [{ type: 'text', text: '已按新要求处理。' }] })
+    projector.finish()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const messages = reopen(session).snapshotEvents().filter(event => event.type === 'assistant/message')
+    expect(messages[0]!.data.message.content).toEqual([
+      { type: 'reasoning', text: 'Thinking.' },
+      { type: 'text', text: '先看一下。' },
+    ])
+    expect(messages[0]!.data.message.source.replayState).not.toHaveProperty('progress')
+  })
+
+  it('keeps untagged intermediate text from harnesses like Claude as ordinary text and reads legacy codexProgress', () => {
     const session = testSession('/tmp', 'claude-narration')
     session.append('turn/start', { turn: 1 })
     const projector = new DshTurnProjector(session, 1, 1, 'claude', 'deepseek-v4.1-flash')
     projector.begin([user('go')])
-    projector.accept({ type: 'assistant', id: 'a', phase: 'commentary', content: [{ type: 'text', text: 'Start.' }] })
+    projector.accept({ type: 'assistant', id: 'a', phase: 'unknown', content: [{ type: 'text', text: 'Start.' }] })
     projector.accept({ type: 'assistant', id: 'b', phase: 'final', content: [{ type: 'text', text: 'End.' }] })
     projector.finish()
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     const row = reopen(session).snapshotEvents().find(event => event.type === 'assistant/message')
     expect(row?.data.message.content).toEqual([{ type: 'text', text: 'Start.' }, { type: 'text', text: 'End.' }])
-    expect(row?.data.message.source.replayState).not.toHaveProperty('codexProgress')
+    expect(row?.data.message.source.replayState).not.toHaveProperty('progress')
+    const legacy = {
+      ...row!.data.message,
+      content: [{ type: 'text' as const, text: 'Answer.' }],
+      source: {
+        kind: 'model' as const,
+        provider: 'federated/codex',
+        model: 'gpt-5.6-luna',
+        replayState: {
+          schema: 'dsh.federated.replay.v1',
+          harness: 'codex',
+          nativeMessageId: 'legacy',
+          phase: 'final',
+          codexProgress: [{ id: 'p1', index: 0, text: 'Old progress.' }],
+        },
+      },
+    }
+    expect(harnessProgressOf(legacy)).toEqual([{ id: 'p1', index: 0, text: 'Old progress.' }])
+    expect(transcriptContent(legacy)).toEqual([
+      { type: 'text', text: 'Old progress.' },
+      { type: 'text', text: 'Answer.' },
+    ])
   })
 
   it('settles every open tool with an error when the provider fails', () => {
