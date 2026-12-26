@@ -1,6 +1,6 @@
 /** Localized tool rows derived from the durable call and result, including replay. */
 
-import { Fragment, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular,
   IconInspectOutlineRegular, IconLinkOutlineRegular, StateDot,
@@ -181,9 +181,32 @@ function ImageOutputSection({ output, error, t }: {
   )
 }
 
+/** Live-streaming `<pre>` section that sticks to the bottom until the user scrolls up. */
+function StreamingPreSection({ caption, text }: { readonly caption: string; readonly text: string }) {
+  const preRef = useRef<HTMLPreElement>(null)
+  const stickRef = useRef(true)
+  useEffect(() => {
+    const el = preRef.current
+    if (el !== null && stickRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [text])
+  const handleScroll = (): void => {
+    const el = preRef.current
+    if (el === null) return
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 16
+  }
+  return (
+    <section className={css.section} aria-label={caption}>
+      <div className={css.sectionHeader}>{caption}</div>
+      <pre ref={preRef} className={css.pre} onScroll={handleScroll}><AnsiText text={text} /></pre>
+    </section>
+  )
+}
+
 /** Shared disclosure chrome: leading icon swap, keyboard toggle, state dot. */
-function useDisclosure(expandable: boolean) {
-  const [expanded, setExpanded] = useState(false)
+function useDisclosure(expandable: boolean, defaultExpanded = false) {
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const open = expanded && expandable
   const toggle = (): void => { setExpanded(value => !value) }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -203,7 +226,7 @@ function useDisclosure(expandable: boolean) {
 /** Leading disclosure slot: state icon at rest, chevron on hover or while open. */
 function disclosureLeading(icon: ReactNode, state: CardState, open: boolean, expandable: boolean): ReactNode {
   if (open) return <IconChevronDownOutlineRegular className={css.chevron} />
-  const lead = state === 'running'
+  const lead = state === 'running' || state === 'preparing'
     ? <StateDot state="ongoing" />
     : state === 'error'
       ? <StateDot state="error" />
@@ -221,7 +244,7 @@ function disclosureLeading(icon: ReactNode, state: CardState, open: boolean, exp
 
 /** Visually hidden state copy for the colour-only lifecycle cues. */
 function stateStatus(state: CardState, t: PropsLocale<'federatedHarness'>['t']): string {
-  if (state === 'running') return t('card.handoff.running')
+  if (state === 'running' || state === 'preparing') return t('card.handoff.running')
   return ''
 }
 
@@ -231,14 +254,50 @@ function harnessLabel(id: string, t: PropsLocale<'federatedHarness'>['t']): stri
   return label === key ? id : label
 }
 
+/** Extract the source harness id prefix from a projected call id (`<harness>:<nativeId>`). */
+function sourceFromCallId(callId: string): string {
+  const separator = callId.indexOf(':')
+  return separator > 0 ? callId.slice(0, separator) : 'dsh'
+}
+
+type HandoffCardProps = ToolCallViewProps & PropsLocale<'federatedHarness'>
+
 /**
- * The `federated_handoff` card: summarize phase shows the source harness's
- * brief as the card body; deliver phase shows the complete prompt that was
- * sent to the target harness plus the carrier facts.
- * @param props - keyed toolview payload plus the plugin locale seat.
- * @returns the handoff row and its disclosure.
+ * Live streaming view during handoff summarization (`phase === 'preparing'`).
+ * Subscribes to `useToolCallArgumentsPartial` (only valid while preparing) so
+ * the source harness's summary text streams live inside the card.
  */
-export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & PropsLocale<'federatedHarness'>) {
+function PreparingHandoffCard({ callId, useToolCallArgumentsPartial, t }: Extract<HandoffCardProps, { readonly phase: 'preparing' }>) {
+  const streamedText = useToolCallArgumentsPartial()
+  const from = sourceFromCallId(callId)
+  const expandable = streamedText !== ''
+  const { open, disclosureProps } = useDisclosure(expandable, true)
+  const summary = streamedText === ''
+    ? `${harnessLabel(from, t)} · ${t('card.handoff.streaming')}`
+    : `${harnessLabel(from, t)} · ${t('card.handoff.streamingChars').replace('{count}', String(streamedText.length))}`
+  return (
+    <div className={css.card} data-tool="federated_handoff" data-state="preparing">
+      <div className={css.row} data-expandable={expandable || undefined} {...disclosureProps}>
+        <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutlineRegular size={14} />, 'preparing', open, expandable)}</span>
+        <span className={css.visuallyHidden}>{t('card.handoff.running')}</span>
+        <span className={css.title}>{t('card.handoff.title')}</span>
+        <span className={css.phaseChip}>{t('card.handoff.phase.summarize')}</span>
+        <span className={css.summary}>{summary}</span>
+      </div>
+      {open ? (
+        <div className={css.bodyWrap}>
+          <StreamingPreSection caption={t('card.handoff.summary')} text={streamedText} />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Settled or dispatched handoff card (`phase !== 'preparing'`). Never calls
+ * `useToolCallArgumentsPartial` per the `tool.call.toolview` slot contract.
+ */
+function SettledHandoffCard({ block, inspect, t }: Exclude<HandoffCardProps, { readonly phase: 'preparing' }>) {
   const model = callModel(block)
   const args = parseArgs(model.argsRaw) ?? {}
   const phase = args.phase === 'deliver' ? 'deliver' : 'summarize'
@@ -246,17 +305,18 @@ export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & 
   const to = typeof args.to === 'string' ? args.to : ''
   const strategy = typeof args.strategy === 'string' ? args.strategy : ''
   const prompt = typeof args.prompt === 'string' ? args.prompt : ''
-  const { open, disclosureProps } = useDisclosure(model.output !== null || prompt !== '')
+  const expandable = model.output !== null || (phase === 'deliver' && prompt !== '')
+  const { open, disclosureProps } = useDisclosure(expandable)
   const summaryText = model.output ?? ''
-  const status = model.state === 'running' ? stateStatus(model.state, t) : ''
+  const status = stateStatus(model.state, t)
   const summary = model.errorSummary
     ?? (phase === 'deliver'
       ? `${harnessLabel(from, t)} → ${to === '' ? '' : harnessLabel(to, t)}${strategy === '' ? '' : ` · ${strategy}`}`
       : `${harnessLabel(from, t)}${strategy === '' ? '' : ` · ${strategy}`} · ${t('card.handoff.promptChars').replace('{count}', String(prompt.length))}`)
   return (
     <div className={css.card} data-tool="federated_handoff" data-state={model.state}>
-      <div className={css.row} data-expandable={model.output !== null || undefined} {...disclosureProps}>
-        <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutlineRegular size={14} />, model.state, open, model.output !== null)}</span>
+      <div className={css.row} data-expandable={expandable || undefined} {...disclosureProps}>
+        <span className={css.leading}>{disclosureLeading(<IconContextInjectionOutlineRegular size={14} />, model.state, open, expandable)}</span>
         {status === '' ? null : <span className={css.visuallyHidden}>{status}</span>}
         <span className={css.title}>{t('card.handoff.title')}</span>
         <span className={css.phaseChip}>{t(phase === 'deliver' ? 'card.handoff.phase.deliver' : 'card.handoff.phase.summarize')}</span>
@@ -302,6 +362,19 @@ export function FederatedHandoffCard({ block, inspect, t }: ToolCallViewProps & 
       ) : null}
     </div>
   )
+}
+
+/**
+ * The `federated_handoff` card: streams the source harness's summary live
+ * during `preparing`, then settles into a compact collapsible disclosure for
+ * either the summarize brief or the deliver carrier prompt.
+ * @param props - keyed toolview payload plus the plugin locale seat.
+ * @returns the handoff row and its disclosure.
+ */
+export function FederatedHandoffCard(props: HandoffCardProps) {
+  return props.phase === 'preparing'
+    ? <PreparingHandoffCard {...props} />
+    : <SettledHandoffCard {...props} />
 }
 
 /**

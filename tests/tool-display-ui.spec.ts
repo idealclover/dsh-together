@@ -2,7 +2,7 @@
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FederatedToolCard } from '../src/client/FederatedToolCards.tsx'
+import { FederatedHandoffCard, FederatedToolCard } from '../src/client/FederatedToolCards.tsx'
 import { InstructionTraceRows } from '../src/client/InstructionTraceRows.tsx'
 import { registeredToolIds, toolDisplay } from '../src/client/toolDisplay.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -130,6 +130,75 @@ describe('federated call rows', () => {
       act(() => row.click())
       expect(host.contains(output)).toBe(false)
     } finally { unmount() }
+  })
+
+  it('streams summary text live inside FederatedHandoffCard while preparing and collapses once settled', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const t = (key: keyof typeof zh) => zh[key]
+    let partial = '目标：修复流式交接卡片'
+    const useToolCallArgumentsPartial = vi.fn(() => partial)
+    const preparingProps = {
+      toolName: 'federated_handoff',
+      callId: 'codex:federated-handoff-1',
+      t,
+      phase: 'preparing',
+      block: {
+        phase: 'preparing',
+        callId: 'codex:federated-handoff-1',
+        name: 'federated_handoff',
+        turn: 1,
+        step: 0,
+        time: 0,
+        subCalls: [],
+      },
+      useToolCallArgumentsPartial,
+    } as unknown as ComponentProps<typeof FederatedHandoffCard>
+    try {
+      act(() => root.render(createElement(FederatedHandoffCard, preparingProps)))
+      expect(useToolCallArgumentsPartial).toHaveBeenCalled()
+      expect(host.querySelector('[data-tool="federated_handoff"]')?.getAttribute('data-state')).toBe('preparing')
+      expect(host.textContent).toContain('Codex')
+      expect(host.textContent).toContain(`正在生成摘要 · ${String(partial.length)} 字`)
+      expect(host.querySelector('pre')?.textContent).toBe(partial)
+
+      partial = '目标：修复流式交接卡片\n进展：已完成提示词调整。'
+      act(() => root.render(createElement(FederatedHandoffCard, preparingProps)))
+      expect(host.querySelector('pre')?.textContent).toBe(partial)
+
+      // Settled phase must not invoke useToolCallArgumentsPartial and starts collapsed.
+      const settledPartialSpy = vi.fn(() => 'should not be called')
+      const settledProps = {
+        toolName: 'federated_handoff',
+        callId: 'codex:federated-handoff-1',
+        t,
+        phase: 'result',
+        block: {
+          kind: 'tool-result',
+          callId: 'codex:federated-handoff-1',
+          call: {
+            name: 'federated_handoff',
+            argsRaw: JSON.stringify({ phase: 'summarize', source: 'codex', strategy: 'summary', prompt: 'Summarize.' }),
+          },
+          content: [{ type: 'text', text: partial }],
+          isError: false,
+          subCalls: [],
+          seq: 2,
+          time: 1,
+          callTime: 0,
+        },
+        useToolCallArgumentsPartial: settledPartialSpy,
+      } as unknown as ComponentProps<typeof FederatedHandoffCard>
+      act(() => root.render(createElement(FederatedHandoffCard, settledProps)))
+      expect(settledPartialSpy).not.toHaveBeenCalled()
+      expect(host.querySelector('[data-tool="federated_handoff"]')?.getAttribute('data-state')).toBe('ok')
+      expect(host.querySelector('pre')).toBeNull()
+      act(() => host.querySelector<HTMLElement>('[role="button"]')!.click())
+      expect(host.querySelector('pre')?.textContent).toBe(partial)
+    } finally {
+      act(() => root.unmount())
+    }
   })
 
   it('leaves foreign servers and specialized native toolviews alone', () => {

@@ -13,6 +13,14 @@
 import type { HandoffLimits } from './handoff-v2.ts'
 
 /**
+ * System-level instruction for handoff summarization turns (both external
+ * harnesses and the DSH LLM path). Kept free of tool/notes/Git directives so
+ * the source harness summarizes directly from memory without invoking tools.
+ */
+export const SUMMARIZE_SYSTEM_PROMPT =
+  'You are writing a handoff summary so another coding assistant can resume this conversation. Do not call any tools, read files, inspect Git, or run commands; summarize directly from your existing conversation context and output only the summary.'
+
+/**
  * Prompt for the source harness's summarization turn.
  * @param budgetTokens - Token budget the summary must respect.
  * @param target - Name of the harness that takes over next.
@@ -23,6 +31,7 @@ export function summarizeHandoffPrompt(budgetTokens: number, target: string): st
   return [
     'You are performing a HANDOFF SUMMARIZATION for another coding assistant that is about to resume this task.',
     `Target assistant: ${target}. Your summary is the main context it starts with, so it must stand alone.`,
+    'Do NOT call any tools, read files, run commands, inspect Git, or invoke MCP tools — summarize directly from your existing conversation context only.',
     'Include:',
     '- The user\'s original goal, plus any corrections or constraints they gave',
     '- Current progress: work completed, files changed, commands run, test results',

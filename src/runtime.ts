@@ -73,7 +73,7 @@ import { executeGoalUpdate } from './goal-update.ts'
 import { executeSharedJobTool } from './job-tools.ts'
 import { attachmentPathNote, saveTurnImages } from './image-files.ts'
 import { lookupDshSkill, managedSkillMarkdown, materializeDshSkill, readDshSkill } from './skill-access.ts'
-import { boundSummary, summarizeHandoffPrompt } from './summarize.ts'
+import { boundSummary, SUMMARIZE_SYSTEM_PROMPT, summarizeHandoffPrompt } from './summarize.ts'
 import { NativeHandoffCompaction, nativeHandoffInject } from './native-handoff.ts'
 import { assertDshToolAdmission, dshToolCatalog, executeDshTool, isAgentTeamEnabled, resolveDshToolAdmission, sharedToolWireName, StepAdmission, syncAgentTeamMode } from './shared-tool-catalog.ts'
 import { SharedToolLease, publishTurnManifest, runAdmittedTurn, sharedPlanExitNote, type NativeToolSelection } from './shared-tool-turn.ts'
@@ -3352,7 +3352,7 @@ export class FederatedHarnessRuntime extends Service {
         cwd: input.agent.session.header.cwd ?? input.directory,
         mode: 'default',
         permission: this.permission(input.agent.session),
-        unifiedPrompt: unifiedHandoffPrompt(true),
+        unifiedPrompt: SUMMARIZE_SYSTEM_PROMPT,
         promptInstructions: [summarizePrompt],
         ...this.outgoingTrace(input.agent, input.turn, input.source.harness,
           readRemoteBridgeSettings(this.config.remoteSettingsPath).debugOutgoingInstructions),
@@ -3503,7 +3503,7 @@ export class FederatedHarnessRuntime extends Service {
         provider: route.provider,
         model: route.model,
         messages: [{ role: 'user', content: [{ type: 'text', text: [instruction, '', 'Shared conversation evidence (plain-text export):', excerpt].join('\n') }] }],
-        system: 'You summarize a coding conversation so another assistant can resume it. Output only the summary.',
+        system: SUMMARIZE_SYSTEM_PROMPT,
         temperature: 0,
         maxTokens: input.limits.summaryBudgetTokens,
         signal: controller.signal,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
-import { boundSummary, summarizeHandoffPrompt } from '../src/summarize.ts'
+import { boundSummary, SUMMARIZE_SYSTEM_PROMPT, summarizeHandoffPrompt } from '../src/summarize.ts'
 import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from '../src/handoff-projector.ts'
 import { DshTurnProjector } from '../src/projector.ts'
 import { testSession } from './harness.ts'
@@ -15,13 +15,16 @@ function user(text: string) {
 }
 
 describe('summarize prompt', () => {
-  it('is a short English prompt that never copies the context', () => {
+  it('is a short English prompt that never copies the context and forbids tool calls', () => {
     const prompt = summarizeHandoffPrompt(8192, 'Claude Code')
     expect(prompt).toContain('HANDOFF SUMMARIZATION')
     expect(prompt).toContain('Target assistant: Claude Code.')
-    expect(prompt).toContain("under 4915 words")
+    expect(prompt).toContain('Do NOT call any tools')
+    expect(prompt).toContain('under 4915 words')
     // The prompt is the whole request: bounded by construction.
     expect(prompt.length).toBeLessThan(1_500)
+    expect(SUMMARIZE_SYSTEM_PROMPT).toContain('Do not call any tools')
+    expect(SUMMARIZE_SYSTEM_PROMPT).not.toContain('dsh-federated-notes')
   })
 
   it('bounds the produced summary to the token budget', () => {
