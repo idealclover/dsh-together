@@ -1,6 +1,5 @@
 import { NativeTaskTracker, type NativeTaskObserver } from './native-tasks.ts'
 import { addUsage } from './token-usage.ts'
-import { separateHarnessProgress, type HarnessProgress } from './harness-progress.ts'
 import { rewriteHarnessMarkdown, type RewriteHarnessMarkdownOptions } from './markdown-links.ts'
 import {
   AssistantStreamAccumulator,
@@ -229,7 +228,7 @@ export class DshTurnProjector {
   // the last message of a Step, so content a product reports as several items
   // has to merge into that Step's single message before it is appended.
   private unflushed: ContentBlock[] = []
-  private progressBlocks: HarnessProgress[] = []
+  private hasSettledCommentary = false
   private published = false
   private stepNativeId: string | undefined
   private stepPhase: HarnessAssistantEvent['phase'] = 'unknown'
@@ -344,6 +343,14 @@ export class DshTurnProjector {
     if (this.tools.size > 0) {
       this.queuedLive.push({ event, at })
       return
+    }
+    // If an explicit commentary item already settled in this Step without
+    // opening a tool call, close that Step before streaming the next item so
+    // DSH's own `foldedReplies` setting controls folding and the closing copy
+    // never merges commentary into the final answer.
+    if (this.hasSettledCommentary && event.id !== this.stepNativeId) {
+      this.publishStep()
+      this.closeStep()
     }
     this.emitLiveChunk(() => event.channel === 'reasoning'
       ? { type: 'reasoning-delta', index: this.liveBlockIndex(`reasoning:${event.id}`), text: event.text }
@@ -855,7 +862,7 @@ export class DshTurnProjector {
     this.open = false
     this.step += 1
     this.unflushed = []
-    this.progressBlocks = []
+    this.hasSettledCommentary = false
     this.published = false
     this.stepNativeId = undefined
     this.stepPhase = 'unknown'
@@ -867,6 +874,13 @@ export class DshTurnProjector {
 
   private assistant(event: HarnessAssistantEvent): void {
     if (event.content.length === 0) return
+    // Separate a settled commentary item from a subsequent assistant item when
+    // no tool call intervened, keeping each item in its own DSH Step so DSH's
+    // `foldedReplies` setting (all vs final) governs visibility and copy text.
+    if (this.hasSettledCommentary && this.tools.size === 0 && this.unflushed.length > 0 && event.id !== this.stepNativeId) {
+      this.publishStep()
+      this.closeStep()
+    }
     this.openStep()
     const workspaceCwd = this.options.workspaceCwd ?? this.session.header?.cwd
     const rewriteOptions = workspaceCwd === undefined ? undefined : { workspaceCwd }
@@ -890,11 +904,8 @@ export class DshTurnProjector {
       if (this.representedCalls.has(id)) continue
       this.representedCalls.add(id)
     }
-    // The step's last phase alone cannot classify text from previous items.
-    if (event.phase === 'commentary') {
-      for (const [index, block] of content.entries()) {
-        if (block.type === 'text') this.progressBlocks.push({ id: event.id, index: this.unflushed.length + index, text: block.text })
-      }
+    if (event.phase === 'commentary' && content.some(block => block.type === 'text' && block.text.trim() !== '')) {
+      this.hasSettledCommentary = true
     }
     this.unflushed.push(...content)
     this.stepNativeId = event.id
@@ -925,7 +936,7 @@ export class DshTurnProjector {
     // hold two assistant messages: this content waits for the release in
     // {@link drainWithheld}.
     if (this.tools.size > 0) return
-    const { content, progress } = separateHarnessProgress(this.unflushed, this.progressBlocks)
+    const content = this.unflushed
     const nativeId = this.stepNativeId
     const phase = this.stepPhase
     const model = this.stepModel
@@ -933,7 +944,7 @@ export class DshTurnProjector {
     const firstTokenTime = this.stepFirstTokenTime
     const deltaCount = this.stepDeltaCount
     this.unflushed = []
-    this.progressBlocks = []
+    this.hasSettledCommentary = false
     this.stepUsage = undefined
     this.stepFirstTokenTime = undefined
     this.stepDeltaCount = 0
@@ -968,7 +979,6 @@ export class DshTurnProjector {
             harness: this.harness,
             nativeMessageId: nativeId ?? `${this.harness}:step-${this.turn}-${this.step}`,
             phase,
-            ...(progress === undefined ? {} : { progress }),
             ...(this.options.effort === undefined ? {} : { effort: this.options.effort }),
           },
         },

@@ -10,6 +10,6 @@ export function HarnessProgressRows({ rows, t }: PropsLocale<'federatedHarness'>
     footnotes: t('card.progress.footnotes'),
   }), [t])
   return <section aria-label={t('card.progress.title')}>
-    {rows.map(row => <MarkdownText key={row.index} text={row.text} streaming={false} variant="compact" labels={labels} />)}
+    {rows.map(row => <MarkdownText key={row.index} text={row.text} streaming={false} labels={labels} />)}
   </section>
 }

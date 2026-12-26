@@ -838,7 +838,7 @@ describe('CodexAppServerProtocol recovery', () => {
         'codex:partial', 'codex:unplaced', 'Done.',
       ])
       expect(session.deriveMessages().flatMap(message => message.role === 'assistant'
-        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : [])).toEqual(['Done.'])
+        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : [])).toEqual(['Trying now.', 'Done.'])
       expect(projector.progress().lastNativeItemId).toBe('answer')
     } finally {
       connection.protocol.close()

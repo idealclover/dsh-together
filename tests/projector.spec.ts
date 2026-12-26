@@ -453,11 +453,10 @@ describe('DshTurnProjector', () => {
     const messages = restored.snapshotEvents().filter(event => event.type === 'assistant/message')
     expect(messages).toHaveLength(2)
     expect(messages[0]!.data.message.content).toMatchObject([
+      { type: 'text', text: 'Reading the file now.' },
       { type: 'tool-call', id: 'codex:cmd-1', name: 'codex.command_execution' },
     ])
-    expect(messages[0]!.data.message.source.replayState).toMatchObject({
-      progress: [{ id: 'narration', index: 0, text: 'Reading the file now.' }],
-    })
+    expect(messages[0]!.data.message.source.replayState).not.toHaveProperty('progress')
     expect(messages[1]!.data.message.source.replayState).not.toHaveProperty('progress')
     expect(renderTranscript(restored)).toContain('Reading the file now.')
     expectAdjacentCallResults(messageShape(restored))
@@ -465,7 +464,7 @@ describe('DshTurnProjector', () => {
     expect(order.indexOf('assistant/message')).toBeLessThan(order.indexOf('tool/call'))
   })
 
-  it('keeps only final text in the Codex answer when several items share a step', async () => {
+  it('splits sequential Codex commentary and final answer into separate steps so DSH foldedReplies controls visibility and copy text', async () => {
     const session = testSession('/tmp', 'codex-phases')
     const frames: AssistantStreamFrame[] = []
     session.append('turn/start', { turn: 1 })
@@ -483,26 +482,30 @@ describe('DshTurnProjector', () => {
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     const restored = reopen(session)
     const messages = restored.snapshotEvents().filter(row => row.type === 'assistant/message')
-    expect(messages).toHaveLength(1)
-    const { message, usage } = messages[0]!.data
-    expect(message.content).toEqual([{ type: 'text', text: 'Answer.' }])
-    expect(message.source.replayState).toMatchObject({
-      phase: 'final', nativeMessageId: 'c',
-      progress: [
-        { id: 'a', index: 0, text: 'First update.' },
-        { id: 'b', index: 1, text: 'Second update.' },
-      ],
-    })
-    expect(usage).toEqual({ inputTokens: 24, outputTokens: 6 })
+    expect(messages).toHaveLength(3)
+    expect(messages.map(row => row.data.message.content)).toEqual([
+      [{ type: 'text', text: 'First update.' }],
+      [{ type: 'text', text: 'Second update.' }],
+      [{ type: 'text', text: 'Answer.' }],
+    ])
+    expect(messages.map(row => row.data.message.source.replayState)).toMatchObject([
+      { phase: 'commentary', nativeMessageId: 'a' },
+      { phase: 'commentary', nativeMessageId: 'b' },
+      { phase: 'final', nativeMessageId: 'c' },
+    ])
+    expect(messages.reduce((sum, row) => sum + (row.data.usage?.inputTokens ?? 0), 0)).toBe(24)
+    expect(messages.reduce((sum, row) => sum + (row.data.usage?.outputTokens ?? 0), 0)).toBe(6)
     expect(frames.flatMap(frame => frame.type === 'chunk' && frame.chunk.type === 'text-delta'
-      ? [[frame.chunk.index, frame.chunk.text]] : [])).toEqual([[0, 'First update.'], [1, 'Second update.'], [2, 'Answer.']])
-    expect(renderTranscript(restored)).toContain('First update.\nSecond update.\nAnswer.')
+      ? [frame.chunk.text] : [])).toEqual(['First update.', 'Second update.', 'Answer.'])
+    expect(renderTranscript(restored)).toContain('First update.')
+    expect(renderTranscript(restored)).toContain('Second update.')
+    expect(renderTranscript(restored)).toContain('Answer.')
     expect(deterministicDigest(restored)).toContain('## Newest assistant answer\nAnswer.')
     const { codexProjectedItemIds } = await import('../src/runtime.ts')
     expect(codexProjectedItemIds(restored)).toEqual(new Set(['a', 'b', 'c']))
   })
 
-  it('keeps reasoning and untagged text distinct from Codex progress, including on replay', () => {
+  it('keeps reasoning and untagged text distinct from Codex final answer in separate steps', () => {
     const session = testSession('/tmp', 'codex-interleaved')
     session.append('turn/start', { turn: 1 })
     const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
@@ -514,15 +517,15 @@ describe('DshTurnProjector', () => {
     projector.accept({ type: 'assistant', id: 'end', phase: 'final', content: [{ type: 'text', text: 'Done.' }] })
     projector.finish()
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    const row = reopen(session).snapshotEvents().find(event => event.type === 'assistant/message')!
-    const { message } = row.data
-    expect(message.content).toEqual([
-      { type: 'text', text: 'Untyped.' }, { type: 'reasoning', text: 'Note.' }, { type: 'text', text: 'Done.' },
+    const rows = reopen(session).snapshotEvents().filter(event => event.type === 'assistant/message')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.data.message.content).toEqual([
+      { type: 'text', text: 'Untyped.' },
+      { type: 'text', text: 'Checking.' },
+      { type: 'reasoning', text: 'Note.' },
+      { type: 'text', text: 'Verified.' },
     ])
-    expect(transcriptContent(message)).toEqual([
-      { type: 'text', text: 'Untyped.' }, { type: 'text', text: 'Checking.' },
-      { type: 'reasoning', text: 'Note.' }, { type: 'text', text: 'Verified.' }, { type: 'text', text: 'Done.' },
-    ])
+    expect(rows[1]!.data.message.content).toEqual([{ type: 'text', text: 'Done.' }])
     expect(renderTranscript(reopen(session))).not.toContain('Note.')
   })
 
@@ -540,7 +543,7 @@ describe('DshTurnProjector', () => {
     expect(row?.data.message.source.replayState).not.toHaveProperty('progress')
   })
 
-  it('separates explicit commentary from ACP harnesses such as Antigravity while keeping reasoning and tools', () => {
+  it('keeps ACP commentary as ordinary text in its tool step so DSH foldedReplies controls folding', () => {
     const session = testSession('/tmp', 'antigravity-progress')
     session.append('turn/start', { turn: 1 })
     const projector = new DshTurnProjector(session, 1, 1, 'antigravity', 'gemini-4-neon')
@@ -572,13 +575,10 @@ describe('DshTurnProjector', () => {
     expect(messages).toHaveLength(2)
     expect(messages[0]!.data.message.content).toMatchObject([
       { type: 'reasoning', text: 'Need to inspect the repo.' },
+      { type: 'text', text: '读取仓库文件以确认实现。' },
       { type: 'tool-call', id: 'antigravity:acp:1:call-1', name: 'read' },
     ])
-    expect(messages[0]!.data.message.source.replayState).toMatchObject({
-      harness: 'antigravity',
-      phase: 'commentary',
-      progress: [{ id: 'acp:1:0', index: 1, text: '读取仓库文件以确认实现。' }],
-    })
+    expect(messages[0]!.data.message.source.replayState).not.toHaveProperty('progress')
     expect(messages[1]!.data.message.content).toEqual([
       { type: 'reasoning', text: 'Ready to answer.' },
       { type: 'text', text: '最终结论。' },

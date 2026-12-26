@@ -50,6 +50,32 @@ function transcript(
   return session.snapshotEvents().map(event => ({ type: 'event' as const, event }))
 }
 
+/** Synthesize a historical session entry that stored stripped progress metadata. */
+function withLegacyProgress(
+  entries: ReturnType<typeof transcript>,
+  field: 'progress' | 'codexProgress',
+) {
+  let patched = false
+  return entries.map(entry => {
+    const event = entry.event
+    if (patched || event.type !== 'assistant/message') return entry
+    const { message } = event.data
+    const textIndex = message.content.findIndex(block => block.type === 'text' && block.text === 'Checking.')
+    if (textIndex < 0) return entry
+    patched = true
+    const content = message.content.filter((_, i) => i !== textIndex)
+    const replay = (message.source?.replayState as Record<string, unknown> | undefined) ?? {}
+    const source = {
+      ...message.source,
+      replayState: {
+        ...replay,
+        [field]: [{ id: 'a', index: textIndex, text: 'Checking.' }],
+      },
+    }
+    return { ...entry, event: { ...event, data: { ...event.data, message: { ...message, content, source } } } }
+  })
+}
+
 function assemble() {
   return new ConversationNodeAssembler({
     entries: () => [messageDefinition, assistantDefinition, toolDefinition, turnProcessDefinition, turnTailDefinition, harnessProgressDefinition],
@@ -65,127 +91,71 @@ function read(assembler: ConversationNodeAssembler) {
     return node?.visibility === 'visible' ? [node] : []
   })
   const progress = nodes.filter(node => node.kind === HARNESS_PROGRESS_NODE)
+  const assistants = nodes.filter((node): node is ChatNode<'assistant-step'> => node.kind === 'assistant-step')
   const closing = nodes.find(node => node.kind === 'turn-tail')?.data.closing
-  return { chat, nodes, progress, copy: closing ? assistantText(closing.blocks) : null }
+  return { chat, nodes, progress, assistants, copy: closing ? assistantText(closing.blocks) : null }
 }
 
 describe('External harness commentary in Chat', () => {
-  it('leaves an older reply with a step-level phase and no progress metadata unchanged', () => {
-    const entries = transcript(false)
-    const legacy = entries.map(entry => {
-      const event = entry.event
-      if (event.type !== 'assistant/message') return entry
-      const { message } = event.data
-      const source = { ...message.source, replayState: {
-        schema: 'dsh.federated.replay.v1', harness: 'codex', nativeMessageId: 'legacy', phase: 'commentary',
-      } }
-      return { ...entry, event: { ...event, data: { ...event.data, message: { ...message, source } } } }
-    })
-    const assembler = assemble()
-    assembler.replaceWindow(legacy, false)
-    assembler.activateTarget('chat')
-    const { progress, copy } = read(assembler)
-    expect(progress).toHaveLength(0)
-    expect(copy).toBe('Answer.')
-  })
-
-  it('continues rendering legacy codexProgress records without migration', () => {
-    const entries = transcript(true)
-    const legacy = entries.map(entry => {
-      const event = entry.event
-      if (event.type !== 'assistant/message') return entry
-      const { message } = event.data
-      const replay = message.source?.replayState as Record<string, unknown> | undefined
-      if (replay === undefined || !('progress' in replay)) return entry
-      const { progress: rows, ...rest } = replay
-      const source = { ...message.source, replayState: { ...rest, codexProgress: rows } }
-      return { ...entry, event: { ...event, data: { ...event.data, message: { ...message, source } } } }
-    })
-    const assembler = assemble()
-    assembler.replaceWindow(legacy, false)
-    assembler.activateTarget('chat')
-    const { progress, copy } = read(assembler)
-    expect(copy).toBe('Answer.')
-    expect(progress).toMatchObject([{ groupTree: 'process', data: { rows: [{ text: 'Checking.' }] } }])
-  })
-
-  it.each([true, false])('folds Codex progress independently of the reply preference and copies only the answer (tool: %s)', withTool => {
+  it.each([true, false])('keeps Codex commentary as normal assistant steps controlled by DSH foldedReplies and copies only the answer (tool: %s)', withTool => {
     const assembler = assemble()
     assembler.replaceWindow(transcript(withTool), false)
     assembler.activateTarget('chat')
-    const { chat, nodes, progress, copy } = read(assembler)
+    const { chat, assistants, progress, copy } = read(assembler)
+    expect(progress).toHaveLength(0)
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0]!.data.blocks).toMatchObject(
+      withTool
+        ? [{ kind: 'text', text: 'Checking.' }, { kind: 'tool-call', name: 'read' }]
+        : [{ kind: 'text', text: 'Checking.' }],
+    )
+    expect(assistants[1]!.data.blocks).toMatchObject([{ kind: 'text', text: 'Answer.' }])
     expect(copy).toBe('Answer.')
-    expect(progress).toMatchObject([{ groupTree: 'process', data: { rows: [{ text: 'Checking.' }] } }])
-    const row = progress[0]!
-    const process = chat.nodes.processSource(row.key).getSnapshot()!
-    expect(process).toMatchObject({ turnClosed: true, hasExternalProcess: true, hasInterleavedInput: false })
-    if ('hasNonReplyProcess' in process) {
-      expect((process as { readonly hasNonReplyProcess?: boolean }).hasNonReplyProcess).toBe(true)
-    }
-    expect(row.anchorSeq).toBeGreaterThanOrEqual(process.spec.processStartSeq)
-    expect(row.anchorSeq).toBeLessThan(process.spec.answerAnchorSeq!)
-    const processIndex = nodes.findIndex(node => node.kind === 'turn-process')
-    expect(processIndex).toBeGreaterThanOrEqual(0)
-    expect(processIndex).toBeLessThan(nodes.indexOf(row))
-    if (withTool) expect(nodes.indexOf(row)).toBeLessThan(nodes.findIndex(node => node.kind === 'tool-call'))
-    expect(turnProcessAlwaysOpen(row)).toBe(false)
+    const firstProcess = chat.nodes.processSource(assistants[0]!.key).getSnapshot()!
+    expect(firstProcess).toMatchObject({ turnClosed: true, hasExternalProcess: true, hasInterleavedInput: false })
+    expect(assistants[0]!.anchorSeq).toBeLessThan(firstProcess.spec.answerAnchorSeq!)
+    expect(turnProcessAlwaysOpen(assistants[0]!)).toBe(false)
   })
 
-  it.each(['antigravity', 'copilot'] as const)('folds %s commentary inside work steps after reasoning and before the tool call', harness => {
+  it.each(['antigravity', 'copilot'] as const)('keeps %s commentary as ordinary text in its tool step after reasoning and before the tool call', harness => {
     const assembler = assemble()
     assembler.replaceWindow(transcript(true, false, { harness, withReasoning: true }), false)
     assembler.activateTarget('chat')
-    const { chat, nodes, progress, copy } = read(assembler)
-    expect(copy).toBe('Answer.')
-    expect(progress).toMatchObject([{ groupTree: 'process', data: { rows: [{ text: 'Checking.' }] } }])
-    const row = progress[0]!
-    const process = chat.nodes.processSource(row.key).getSnapshot()!
-    expect(process).toMatchObject({ turnClosed: true, hasExternalProcess: true, hasInterleavedInput: false })
-    if ('hasNonReplyProcess' in process) {
-      expect((process as { readonly hasNonReplyProcess?: boolean }).hasNonReplyProcess).toBe(true)
-    }
-    expect(row.anchorSeq).toBeGreaterThanOrEqual(process.spec.processStartSeq)
-    expect(row.anchorSeq).toBeLessThan(process.spec.answerAnchorSeq!)
-    const processIndex = nodes.findIndex(node => node.kind === 'turn-process')
-    const reasoningIndex = nodes.findIndex(node => node.kind === 'assistant-step')
-    const progressIndex = nodes.indexOf(row)
-    const toolIndex = nodes.findIndex(node => node.kind === 'tool-call')
-    const answerIndex = nodes.findLastIndex(node => node.kind === 'assistant-step')
-    expect(processIndex).toBeGreaterThanOrEqual(0)
-    expect(processIndex).toBeLessThan(reasoningIndex)
-    expect(reasoningIndex).toBeLessThan(progressIndex)
-    expect(progressIndex).toBeLessThan(toolIndex)
-    expect(toolIndex).toBeLessThan(answerIndex)
-    expect(turnProcessAlwaysOpen(row)).toBe(false)
-  })
-
-  it('streams Antigravity reasoning and commentary, then settles reasoning -> progress -> tool in order', () => {
-    const entries = transcript(true, false, { harness: 'antigravity', withReasoning: true })
-    const first = entries.findIndex(entry => entry.event.type === 'assistant/message')
-    const firstSeq = entries[first]!.event.seq
-    const assembler = assemble()
-    assembler.replaceWindow(entries.slice(0, first), false)
-    assembler.activateTarget('chat')
-    assembler.append({
-      type: 'transient',
-      event: { type: 'assistant/live-chunk', seq: firstSeq - 0.6, time: 1,
-        data: { turn: 1, step: 1, attemptId: 'live' as never, chunk: { type: 'reasoning-delta', index: 0, text: 'Thinking.' } } },
-    })
-    assembler.append({
-      type: 'transient',
-      event: { type: 'assistant/live-chunk', seq: firstSeq - 0.5, time: 2,
-        data: { turn: 1, step: 1, attemptId: 'live' as never, chunk: { type: 'text-delta', index: 1, text: 'Checking.' } } },
-    })
-    const live = read(assembler)
-    expect(live.progress).toHaveLength(0)
-    expect(live.nodes.find(node => node.kind === 'assistant-step')?.data.blocks).toMatchObject([
+    const { nodes, assistants, progress, copy } = read(assembler)
+    expect(progress).toHaveLength(0)
+    expect(assistants).toHaveLength(2)
+    expect(assistants[0]!.data.blocks).toMatchObject([
       { kind: 'reasoning', text: 'Thinking.' },
       { kind: 'text', text: 'Checking.' },
+      { kind: 'tool-call', name: 'read' },
     ])
-    for (const event of entries.slice(first)) assembler.append(event)
-    const { nodes, progress, copy } = read(assembler)
-    expect(progress).toHaveLength(1)
     expect(copy).toBe('Answer.')
+    const step1Index = nodes.indexOf(assistants[0]!)
+    const toolIndex = nodes.findIndex(node => node.kind === 'tool-call')
+    const answerIndex = nodes.indexOf(assistants[1]!)
+    expect(step1Index).toBeGreaterThanOrEqual(0)
+    expect(step1Index).toBeLessThan(toolIndex)
+    expect(toolIndex).toBeLessThan(answerIndex)
+  })
+
+  it.each(['codexProgress', 'progress'] as const)('still renders historical %s records without migration', field => {
+    const entries = withLegacyProgress(transcript(true), field)
+    const assembler = assemble()
+    assembler.replaceWindow(entries, false)
+    assembler.activateTarget('chat')
+    const { progress, copy } = read(assembler)
+    expect(copy).toBe('Answer.')
+    expect(progress).toMatchObject([{ groupTree: 'process', data: { rows: [{ text: 'Checking.' }] } }])
+  })
+
+  it('still renders historical Antigravity progress records between reasoning and tool call', () => {
+    const entries = withLegacyProgress(transcript(true, false, { harness: 'antigravity', withReasoning: true }), 'progress')
+    const assembler = assemble()
+    assembler.replaceWindow(entries, false)
+    assembler.activateTarget('chat')
+    const { nodes, progress, copy } = read(assembler)
+    expect(copy).toBe('Answer.')
+    expect(progress).toHaveLength(1)
     const reasoningIndex = nodes.findIndex(node => node.kind === 'assistant-step')
     const progressIndex = nodes.indexOf(progress[0]!)
     const toolIndex = nodes.findIndex(node => node.kind === 'tool-call')
@@ -193,36 +163,12 @@ describe('External harness commentary in Chat', () => {
     expect(progressIndex).toBeLessThan(toolIndex)
   })
 
-  it.each([
-    ['codex', false],
-    ['antigravity', true],
-  ] as const)('keeps the progress of an interrupted %s tool step open', (harness, withReasoning) => {
+  it('keeps an interrupted step open and readable', () => {
     const assembler = assemble()
-    assembler.replaceWindow(transcript(true, true, { harness, withReasoning }), false)
+    assembler.replaceWindow(transcript(true, true, { harness: 'antigravity', withReasoning: true }), false)
     assembler.activateTarget('chat')
-    const { progress } = read(assembler)
-    expect(progress).toHaveLength(1)
-    expect(turnProcessAlwaysOpen(progress[0])).toBe(true)
-  })
-
-  it('streams the original text, then settles it once before the final answer', () => {
-    const entries = transcript(false)
-    const first = entries.findIndex(entry => entry.event.type === 'assistant/message')
-    const assembler = assemble()
-    assembler.replaceWindow(entries.slice(0, first), false)
-    assembler.activateTarget('chat')
-    assembler.append({
-      type: 'transient',
-      event: { type: 'assistant/live-chunk', seq: entries[first]!.event.seq - 0.5, time: 1,
-        data: { turn: 1, step: 1, attemptId: 'live' as never, chunk: { type: 'text-delta', index: 0, text: 'Checking.' } } },
-    })
-    const live = read(assembler)
-    expect(live.progress).toHaveLength(0)
-    expect(live.nodes.find(node => node.kind === 'assistant-step')?.data.blocks).toMatchObject([{ text: 'Checking.' }])
-    for (const event of entries.slice(first)) assembler.append(event)
-    const { nodes, progress, copy } = read(assembler)
-    expect(progress).toHaveLength(1)
-    expect(copy).toBe('Answer.')
-    expect(nodes.indexOf(progress[0]!)).toBeLessThan(nodes.findIndex(node => node.kind === 'assistant-step'))
+    const { assistants } = read(assembler)
+    expect(assistants).toHaveLength(1)
+    expect(turnProcessAlwaysOpen(assistants[0])).toBe(true)
   })
 })
