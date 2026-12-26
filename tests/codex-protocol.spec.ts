@@ -8,7 +8,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
 import { DshTurnProjector } from '../src/projector.ts'
-import { transcriptContent } from '../src/codex-progress.ts'
+import { transcriptContent } from '../src/harness-progress.ts'
 import { testSession } from './harness.ts'
 import {
   CodexAppServerProtocol,

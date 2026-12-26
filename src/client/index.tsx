@@ -52,8 +52,8 @@ import { INSTRUCTION_TRACE_NODE, instructionTraceDefinition } from './instructio
 import { ROUTE_SWITCH_NODE, routeSwitchDefinition, turnRouteDefinition } from './route-switch-node.ts'
 import { HarnessCommandView, RouteSwitchNodeView } from './RouteSwitchDivider.tsx'
 import { createSessionSelectionStore } from './session-selection.ts'
-import { CODEX_PROGRESS_NODE, codexProgressDefinition } from './codex-progress-node.ts'
-import { CodexProgressRows } from './CodexProgressRows.tsx'
+import { HARNESS_PROGRESS_NODE, harnessProgressDefinition } from './harness-progress-node.ts'
+import { HarnessProgressRows } from './HarnessProgressRows.tsx'
 import { MemberActivityRows } from './MemberActivityRows.tsx'
 import { MEMBER_ACTIVITY_NODE, memberActivityDefinition, memberRouteDefinition } from './member-activity-node.ts'
 import { toolviewLookup, type OfficialToolCards, type ToolCardChatProps } from './OfficialToolCard.tsx'
@@ -395,10 +395,10 @@ export function apply(ctx: ClientContext): void {
     return result.value
   }
   ctx.inject(['slots', 'locale', 'uiConversation'], scope => {
-    scope.effect(() => scope.uiConversation.events.register(codexProgressDefinition), 'federated-harness: Codex progress')
+    scope.effect(() => scope.uiConversation.events.register(harnessProgressDefinition), 'federated-harness: harness progress')
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
-      name: 'conversation.chat.node', key: CODEX_PROGRESS_NODE, locale: NS,
-    }, ({ node, t }) => <CodexProgressRows rows={node.data.rows} t={t} />))
+      name: 'conversation.chat.node', key: HARNESS_PROGRESS_NODE, locale: NS,
+    }, ({ node, t }) => <HarnessProgressRows rows={node.data.rows} t={t} />))
     scope.effect(() => scope.uiConversation.events.register(memberRouteDefinition), 'federated-harness: member route')
     scope.effect(() => scope.uiConversation.events.register(memberActivityDefinition), 'federated-harness: member activity node')
     // Recorded member calls render on the Desktop's own registered Tool cards.

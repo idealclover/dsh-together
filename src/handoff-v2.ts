@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { isHandoffMessage } from './providers/claude-task-events.ts'
-import { transcriptContent } from './codex-progress.ts'
+import { transcriptContent } from './harness-progress.ts'
 import type {
   FederatedSessionState,
   HarnessId,
