@@ -1,9 +1,11 @@
 import { clearCompaction, isCompactMode, nativeCommands } from './session-commands.ts'
 import { EXTERNAL_HARNESS_IDS, isHarness, isExternalHarness } from './harness-ids.ts'
+import { acpTailForkReady } from './acp-fork.ts'
 import { isClaudeUuid } from './claude-fork.ts'
 import { codexTurnForNativeItem } from './codex-fork.ts'
+import { sliceNotesAtTime } from './notes-entries.ts'
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
@@ -26,6 +28,55 @@ import { federatedRoot } from './notes-paths.ts'
  * user opens.
  */
 export const DEFAULT_HANDOFF_ROOT = join(federatedRoot(), 'sessions')
+
+/** Upper bound on sibling state directories scanned when `parentSession` is absent. */
+const MAX_SIBLING_SCAN_DIRS = 64
+/** Upper bound on Codex rollout files scanned during fallback sibling discovery. */
+const MAX_CODEX_ROLLOUT_SCANS = 24
+/** Maximum leading events scanned to locate a Session's anchor human message id. */
+const ANCHOR_SCAN_LIMIT = 64
+/** Concurrency batch size when ranking large session roots by sidecar mtime. */
+const STAT_BATCH_SIZE = 16
+/** Ignore synthetic/zero timestamps when slicing notes by fork cut time. */
+const MIN_CUT_EPOCH_MS = 86_400_000
+
+/**
+ * First human `user/message` id recorded in a Session. Because a seeded fork
+ * inherits the parent's leading events verbatim, matching this id identifies
+ * the parent branch even when Desktop omits `header.parentSession`.
+ */
+export function firstUserMessageId(session: Session): string | undefined {
+  if (typeof session.snapshotEvents !== 'function') return undefined
+  const events = session.snapshotEvents()
+  const limit = Math.min(events.length, ANCHOR_SCAN_LIMIT)
+  for (let index = 0; index < limit; index += 1) {
+    const event = events[index]
+    if (event === undefined || event.type !== 'user/message') continue
+    if (event.data.source?.kind !== 'user') continue
+    const id = String(event.data.id ?? '')
+    if (id.length > 0) return id
+  }
+  return undefined
+}
+
+/**
+ * Timestamp (epoch ms) at the end of a seeded fork's inherited prefix.
+ * Used to slice inherited session notes so decisions recorded in later turns
+ * of the parent branch do not leak into an earlier fork or edit.
+ */
+export function forkCutTimeMs(session: Session): number | undefined {
+  if (!session.header.isSeeded || typeof session.snapshotEvents !== 'function') return undefined
+  const count = Number(session.inheritedEventCount)
+  if (!Number.isSafeInteger(count) || count <= 0) return undefined
+  const events = session.snapshotEvents()
+  for (let index = Math.min(count, events.length) - 1; index >= 0; index -= 1) {
+    const time = events[index]?.time
+    if (typeof time === 'number' && Number.isFinite(time) && time > MIN_CUT_EPOCH_MS) {
+      return time
+    }
+  }
+  return undefined
+}
 
 /** Convert an opaque Session id to one path component without path traversal. */
 function sessionComponent(id: SessionId): string {
@@ -123,6 +174,10 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
   if (input.parentSessionId !== undefined && parentSessionId === undefined) {
     throw new Error('federated-harness: state parentSessionId must be a non-empty string')
   }
+  const anchorUserId = optionalModel(input.anchorUserId)
+  if (input.anchorUserId !== undefined && anchorUserId === undefined) {
+    throw new Error('federated-harness: state anchorUserId must be a non-empty string')
+  }
   if (typeof input.selected !== 'object' || input.selected === null || Array.isArray(input.selected)) {
     throw new Error('federated-harness: state selection must be an object')
   }
@@ -175,6 +230,7 @@ export function parseFederatedState(value: unknown, expectedSessionId: string): 
     schema: 'dsh.federated.state.v1',
     dshSessionId: expectedSessionId,
     ...(parentSessionId === undefined ? {} : { parentSessionId }),
+    ...(anchorUserId === undefined ? {} : { anchorUserId }),
     ...(pendingCompaction && { pendingCompaction }),
     selected: {
       harness: selected.harness,
@@ -233,6 +289,8 @@ export class FederatedStateStore {
   private readonly writes = new Map<string, Promise<void>>()
   /** Sessions whose sidecar was never persisted, so `read()` returned the fresh seed. */
   private readonly unpersisted = new Set<string>()
+  /** Parent session id inferred for a seeded fork when `header.parentSession` was absent. */
+  private readonly resolvedParents = new Map<string, string>()
   private readonly defaults: NewConversationDefaults
   /** Selection a Session without sidecar state starts with, beyond the static defaults. */
   private readonly seedSelection: (() => Pick<HarnessSelection, 'harness' | 'mode' | 'model' | 'effort'>) | undefined
@@ -274,10 +332,12 @@ export class FederatedStateStore {
       && session.header.parentSession !== session.id
       ? String(session.header.parentSession)
       : undefined
+    const anchorUserId = firstUserMessageId(session)
     return {
       schema: 'dsh.federated.state.v1',
       dshSessionId: String(session.id),
       ...(parentSessionId === undefined ? {} : { parentSessionId }),
+      ...(anchorUserId === undefined ? {} : { anchorUserId }),
       selected: seeded === undefined
         ? { ...this.defaults }
         : {
@@ -382,20 +442,48 @@ export class FederatedStateStore {
   }
 
   /**
-   * Read the direct parent Session's binding for one Harness when DSH recorded
-   * `parentSession` on the fork header.
+   * Read the direct parent Session's binding for one Harness. Uses O(1) lookup
+   * when DSH recorded `parentSession` on the fork header, and falls back to a
+   * bounded recent-sibling match (preferring identical `anchorUserId` and
+   * verifying exact-tail readiness) when Desktop omitted `parentSession`.
    * @param session - Seeded fork Session.
    * @param harness - External Harness to inspect on the parent sidecar.
-   * @returns The parent's binding, or undefined when unavailable.
+   * @returns The parent's binding, or undefined when unavailable or ambiguous.
    */
   async parentBinding(
     session: Session,
     harness: ExternalHarnessId,
   ): Promise<HarnessBinding | undefined> {
     const parentId = session.header.parentSession
-    if (parentId === undefined || parentId === session.id) return undefined
-    const root = resolve(this.handoffDirectoryFor(session.header.cwd ?? '', session.id), '..')
-    return await this.readSiblingBinding(root, sessionComponent(parentId), harness)
+    if (parentId !== undefined && parentId !== session.id) {
+      const root = resolve(this.handoffDirectoryFor(session.header.cwd ?? '', session.id), '..')
+      return await this.readSiblingBinding(root, sessionComponent(parentId), harness)
+    }
+    if (!session.header.isSeeded) return undefined
+    const anchor = firstUserMessageId(session)
+    const siblings = await this.siblingStates(session)
+    const candidates = siblings.filter(sibling => {
+      if (anchor !== undefined && sibling.anchorUserId !== undefined && sibling.anchorUserId !== anchor) {
+        return false
+      }
+      const candidate = sibling.bindings[harness]
+      return candidate?.projectedEvents !== undefined
+        && acpTailForkReady(session, harness, candidate.projectedEvents)
+    })
+    if (candidates.length === 0) return undefined
+    if (anchor !== undefined) {
+      const anchored = candidates.filter(sibling => sibling.anchorUserId === anchor)
+      if (anchored.length === 1) {
+        this.resolvedParents.set(String(session.id), anchored[0]!.dshSessionId)
+        return anchored[0]!.bindings[harness]
+      }
+      if (anchored.length > 1) return undefined
+    }
+    if (candidates.length === 1) {
+      this.resolvedParents.set(String(session.id), candidates[0]!.dshSessionId)
+      return candidates[0]!.bindings[harness]
+    }
+    return undefined
   }
 
   /**
@@ -404,7 +492,7 @@ export class FederatedStateStore {
    *
    * Walks the `parentSession` ancestry chain first (handling chained forks where
    * an intermediate branch was created without running a Claude turn), and
-   * falls back to sibling Claude bindings only when `parentSession` is absent.
+   * falls back to bounded sibling Claude bindings only when `parentSession` is absent.
    * @param session - Seeded fork Session whose sidecar has no Claude binding yet.
    * @returns Deduplicated candidate parent Claude session UUIDs, nearest ancestor first.
    */
@@ -430,33 +518,166 @@ export class FederatedStateStore {
       }
       return candidates
     }
-    const siblings = await this.siblingBindings(session, 'claude')
+    const anchor = firstUserMessageId(session)
+    const siblings = this.prioritizeSiblings(await this.siblingStates(session), anchor)
     const unique = new Set<string>()
-    for (const item of siblings) {
-      if (isClaudeUuid(item.nativeSessionId)) unique.add(item.nativeSessionId)
+    for (const sibling of siblings) {
+      if (anchor !== undefined && sibling.anchorUserId !== undefined && sibling.anchorUserId !== anchor) continue
+      const nativeId = sibling.bindings.claude?.nativeSessionId
+      if (isClaudeUuid(nativeId)) unique.add(nativeId)
     }
     return [...unique]
   }
 
-  /** Read the bindings other Sessions of this handoff root recorded for one Harness. */
-  private async siblingBindings(session: Session, harness: ExternalHarnessId): Promise<HarnessBinding[]> {
-    const directory = this.handoffDirectoryFor(session.header.cwd ?? '', session.id)
-    const root = resolve(directory, '..')
-    let entries
+  /**
+   * List sibling handoff directories capped to `MAX_SIBLING_SCAN_DIRS`.
+   * Small roots avoid extra `stat()` calls; large multi-session roots rank by
+   * sidecar `mtimeMs` in bounded batches so fork lookup stays fast even with
+   * hundreds of historical sessions on disk.
+   */
+  private async listRecentSiblingEntries(root: string, own: string): Promise<string[]> {
+    let dirents
     try {
-      entries = await readdir(root)
+      dirents = await readdir(root, { withFileTypes: true })
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
+    const dirs = dirents
+      .filter(entry => entry.isDirectory() && entry.name !== own)
+      .map(entry => entry.name)
+    if (dirs.length <= MAX_SIBLING_SCAN_DIRS) return dirs.sort()
+    const ranked: Array<{ readonly name: string; readonly mtimeMs: number }> = []
+    for (let offset = 0; offset < dirs.length; offset += STAT_BATCH_SIZE) {
+      const batch = dirs.slice(offset, offset + STAT_BATCH_SIZE)
+      const stats = await Promise.all(batch.map(async name => {
+        try {
+          const info = await stat(join(root, name, 'state.v1.json'))
+          return { name, mtimeMs: info.mtimeMs }
+        } catch {
+          return undefined
+        }
+      }))
+      for (const item of stats) {
+        if (item !== undefined) ranked.push(item)
+      }
+    }
+    ranked.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
+    return ranked.slice(0, MAX_SIBLING_SCAN_DIRS).map(item => item.name)
+  }
+
+  /** Read validated sidecar states for up to `MAX_SIBLING_SCAN_DIRS` recent sibling sessions. */
+  private async siblingStates(session: Session): Promise<FederatedSessionState[]> {
+    const directory = this.handoffDirectoryFor(session.header.cwd ?? '', session.id)
+    const root = resolve(directory, '..')
     const own = sessionComponent(session.id)
+    const entries = await this.listRecentSiblingEntries(root, own)
+    const states: FederatedSessionState[] = []
+    for (const entry of entries) {
+      const sibling = await this.readSiblingState(root, entry)
+      if (sibling !== undefined) states.push(sibling)
+    }
+    return states
+  }
+
+  /** Order siblings with matching `anchorUserId` first, then newest `updatedAt` first. */
+  private prioritizeSiblings(
+    siblings: readonly FederatedSessionState[],
+    anchor: string | undefined,
+  ): FederatedSessionState[] {
+    return [...siblings].sort((a, b) => {
+      const aMatch = anchor !== undefined && a.anchorUserId === anchor ? 1 : 0
+      const bMatch = anchor !== undefined && b.anchorUserId === anchor ? 1 : 0
+      if (aMatch !== bMatch) return bMatch - aMatch
+      return b.updatedAt.localeCompare(a.updatedAt) || a.dshSessionId.localeCompare(b.dshSessionId)
+    })
+  }
+
+  /** Read the bindings other Sessions of this handoff root recorded for one Harness. */
+  private async siblingBindings(session: Session, harness: ExternalHarnessId): Promise<HarnessBinding[]> {
     const bindings: HarnessBinding[] = []
-    for (const entry of entries.sort()) {
-      if (entry === own) continue
-      const binding = await this.readSiblingBinding(root, entry, harness)
-      if (binding !== undefined) bindings.push(binding)
+    for (const sibling of await this.siblingStates(session)) {
+      const found = sibling.bindings[harness]
+      if (found !== undefined) bindings.push(found)
     }
     return bindings
+  }
+
+  /**
+   * Copy pre-fork session notes (`notes.md`) from the parent session into a
+   * seeded fork, slicing out timestamped entries recorded strictly after the
+   * fork cut. Uses `O_EXCL` (`wx`) so existing child notes are never clobbered.
+   * @param session - Seeded fork Session.
+   * @param explicitParentId - Optional parent session id already known to caller.
+   * @returns `'copied'` when notes were inherited, `'kept'` if child already had notes, or `'none'`.
+   */
+  async inheritParentNotes(
+    session: Session,
+    explicitParentId?: string,
+  ): Promise<'copied' | 'kept' | 'none'> {
+    if (!session.header.isSeeded && explicitParentId === undefined) return 'none'
+    const cwd = session.header.cwd
+    if (cwd === undefined) return 'none'
+    const destDir = this.handoffDirectoryFor(cwd, session.id)
+    const destPath = join(destDir, 'notes.md')
+    try {
+      await stat(destPath)
+      return 'kept'
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    const root = resolve(destDir, '..')
+    const ownId = String(session.id)
+    const candidateIds: string[] = []
+    const pushCandidate = (id: string | undefined): void => {
+      if (id === undefined || id === '' || id === ownId || candidateIds.includes(id)) return
+      candidateIds.push(id)
+    }
+    pushCandidate(explicitParentId)
+    if (session.header.parentSession !== undefined) {
+      pushCandidate(String(session.header.parentSession))
+    }
+    pushCandidate(this.resolvedParents.get(ownId))
+    const cachedState = this.cache.get(ownId)
+    pushCandidate(cachedState?.parentSessionId)
+    if (candidateIds.length === 0) {
+      const anchor = firstUserMessageId(session)
+      if (anchor !== undefined) {
+        const siblings = this.prioritizeSiblings(await this.siblingStates(session), anchor)
+        for (const sibling of siblings) {
+          if (sibling.anchorUserId === anchor) pushCandidate(sibling.dshSessionId)
+        }
+      }
+    }
+    if (candidateIds.length === 0) return 'none'
+    const cutTimeMs = forkCutTimeMs(session)
+    for (const parentId of candidateIds) {
+      const sourcePath = join(root, sessionComponent(parentId as SessionId), 'notes.md')
+      let raw: string
+      try {
+        raw = await readFile(sourcePath, 'utf8')
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') continue
+        throw error
+      }
+      const sliced = sliceNotesAtTime(raw, cutTimeMs)
+      if (sliced.trim() === '') return 'none'
+      await mkdir(destDir, { recursive: true, mode: 0o700 })
+      let handle: Awaited<ReturnType<typeof open>> | undefined
+      try {
+        handle = await open(destPath, 'wx', 0o600)
+        await handle.writeFile(sliced, 'utf8')
+        await handle.close()
+        handle = undefined
+        return 'copied'
+      } catch (error: unknown) {
+        await handle?.close().catch(() => {})
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'kept'
+        throw error
+      }
+    }
+    return 'none'
   }
 
   /**
@@ -483,9 +704,10 @@ export class FederatedStateStore {
   /**
    * Find the Codex thread and completed turn that close a seeded fork's
    * inherited history. When DSH records `parentSession`, check that parent's
-   * rollout directly in O(1); otherwise fall back to scanning sibling Codex
-   * rollouts (deduplicated by path, refusing conflicting turn evidence and
-   * preferring the oldest UUIDv7 thread on ties).
+   * rollout directly in O(1); otherwise fall back to scanning bounded sibling
+   * Codex rollouts (prioritizing matching `anchorUserId`, deduplicated by path,
+   * refusing conflicting turn evidence and preferring the oldest UUIDv7 thread
+   * on ties).
    * @param session - Seeded Session whose sidecar is still empty.
    * @param nativeItemId - Codex native message id closing the inherited prefix.
    * @returns The parent thread and inclusive cut turn, or undefined.
@@ -507,20 +729,29 @@ export class FederatedStateStore {
         }
       }
     }
-    const matches: Array<{ readonly threadId: string; readonly lastTurnId: string }> = []
+    const anchor = firstUserMessageId(session)
+    const siblings = this.prioritizeSiblings(await this.siblingStates(session), anchor)
+    const matches: Array<{ readonly threadId: string; readonly lastTurnId: string; readonly sessionId: string }> = []
     const seenPaths = new Set<string>()
-    for (const binding of await this.siblingBindings(session, 'codex')) {
-      if (binding.transcriptPath === undefined) continue
+    let scanned = 0
+    for (const sibling of siblings) {
+      if (anchor !== undefined && sibling.anchorUserId !== undefined && sibling.anchorUserId !== anchor) continue
+      const binding = sibling.bindings.codex
+      if (binding?.transcriptPath === undefined) continue
       const key = `${binding.nativeSessionId}\0${binding.transcriptPath}`
       if (seenPaths.has(key)) continue
       seenPaths.add(key)
+      if (scanned >= MAX_CODEX_ROLLOUT_SCANS) break
+      scanned += 1
       const lastTurnId = await codexTurnForNativeItem(binding.transcriptPath, binding.nativeSessionId, nativeItemId)
-      if (lastTurnId !== undefined) matches.push({ threadId: binding.nativeSessionId, lastTurnId })
+      if (lastTurnId !== undefined) matches.push({ threadId: binding.nativeSessionId, lastTurnId, sessionId: sibling.dshSessionId })
     }
     const first = matches[0]
     if (first === undefined) return undefined
     if (matches.some(match => match.lastTurnId !== first.lastTurnId)) return undefined
-    return matches.reduce((oldest, match) => match.threadId < oldest.threadId ? match : oldest)
+    const chosen = matches.reduce((oldest, match) => match.threadId < oldest.threadId ? match : oldest)
+    this.resolvedParents.set(String(session.id), chosen.sessionId)
+    return { threadId: chosen.threadId, lastTurnId: chosen.lastTurnId }
   }
 
   /**
@@ -560,6 +791,10 @@ export class FederatedStateStore {
     const write = previous.catch(() => {}).then(async () => {
       const current = this.cache.get(key) ?? await this.readUnqueued(session)
       result = mutate(current)
+      if (result.anchorUserId === undefined) {
+        const anchorUserId = firstUserMessageId(session)
+        if (anchorUserId !== undefined) result = { ...result, anchorUserId }
+      }
       await atomicWriteJson(this.pathFor(cwd, session.id), result)
       this.cache.set(key, result)
       this.unpersisted.delete(key)

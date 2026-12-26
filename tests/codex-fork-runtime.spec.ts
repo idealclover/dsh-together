@@ -28,21 +28,21 @@ function user(text: string) {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 }
 
-function codexAnswer(id: string) {
+function codexAnswer(id: string, phase: 'final' | 'unknown' = 'final') {
   return {
     stream: [], turn: 1, step: 1,
     message: createMessage({
       role: 'assistant', content: [{ type: 'text', text: 'external answer' }],
       source: {
         kind: 'model', provider: 'federated/codex', model: 'gpt-5.6-luna',
-        replayState: { schema: 'dsh.federated.replay.v1', harness: 'codex', nativeMessageId: id, phase: 'final' },
+        replayState: { schema: 'dsh.federated.replay.v1', harness: 'codex', nativeMessageId: id, phase },
       } as never,
     }),
   }
 }
 
 describe('Codex seeded fork runtime', () => {
-  async function setup(options: { failFork?: boolean } = {}) {
+  async function setup(options: { failFork?: boolean; phase?: 'final' | 'unknown'; parentNotes?: string } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'together-codex-fork-runtime-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))
     const ctx = new Context()
@@ -81,7 +81,7 @@ describe('Codex seeded fork runtime', () => {
     parent.append('turn/start', { turn: 1 })
     parent.append('user/message', user('parent question'), { surfaceOp: 'append' })
     parent.append('step/start', { turn: 1, step: 1 })
-    parent.append('assistant/message', codexAnswer('msg_cut'), { surfaceOp: 'append' })
+    parent.append('assistant/message', codexAnswer('msg_cut', options.phase ?? 'final'), { surfaceOp: 'append' })
     parent.append('step/end', { turn: 1, step: 1 })
     parent.append('turn/end', { turn: 1, reason: { kind: 'blocked' } })
     // Parent codex rollout records which native turn completed msg_cut.
@@ -101,6 +101,9 @@ describe('Codex seeded fork runtime', () => {
       } },
       lastRunHarness: 'codex', handoffRequired: false, updatedAt: '2026-12-23T00:00:00.000Z',
     }))
+    if (options.parentNotes !== undefined) {
+      await writeFile(join(parentDir, 'notes.md'), options.parentNotes, 'utf8')
+    }
     // A real DSH fork of that session: inherited prefix through turn/end.
     const child = ctx.sessions.fork(parent, undefined, SessionId('fork-child'))
     // The user's first prompt in the branch, outside the inherited prefix.
@@ -171,5 +174,52 @@ describe('Codex seeded fork runtime', () => {
     const request = runTurn.mock.calls[0]![0] as HarnessTurnRequest
     expect(request.binding?.nativeSessionId).toBe('thread-forked')
     expect(request.handoffPath).toBeUndefined()
+  })
+
+  it('uses native thread/fork for custom Codex models with phase=unknown and slices inherited notes at the cut', async () => {
+    const { root, ctx, agent, forkThread, runTurn } = await setup({
+      phase: 'unknown',
+      parentNotes: [
+        '# Session goal',
+        '',
+        '## 2020-01-01 00:00 — Pre-fork decision',
+        '',
+        'Keep this note.',
+        '',
+        '## 2099-01-01 00:00 — Future turn decision',
+        '',
+        'Must not leak into earlier fork.',
+      ].join('\n'),
+    })
+    const decision = await preStep(ctx, agent, new AbortController().signal)
+    expect(decision).toEqual({ kind: 'reject' })
+    expect(forkThread).toHaveBeenCalledTimes(1)
+    const request = runTurn.mock.calls[0]![0] as HarnessTurnRequest
+    expect(request.binding?.nativeSessionId).toBe('thread-forked')
+    expect(request.handoffPath).toBeUndefined()
+    const inheritedNotes = await readFile(join(root, '.handoff', 'fork-child', 'notes.md'), 'utf8')
+    expect(inheritedNotes).toContain('# Session goal')
+    expect(inheritedNotes).toContain('Keep this note.')
+    expect(inheritedNotes).not.toContain('Must not leak into earlier fork.')
+  })
+
+  it('falls back to notes+transcript handoff without source summarization when thread/fork fails', async () => {
+    const { root, ctx, agent, forkThread, runTurn } = await setup({
+      failFork: true,
+      parentNotes: '## 2020-01-01 00:00\n\nPre-fork checkpoint\n\n## 2099-01-01 00:00\n\nPost-fork note\n',
+    })
+    await expect(preStep(ctx, agent, new AbortController().signal)).resolves.toEqual({ kind: 'reject' })
+    expect(forkThread).toHaveBeenCalledTimes(1)
+    const request = runTurn.mock.calls[0]![0] as HarnessTurnRequest
+    expect(request.handoffPath).toBeDefined()
+    const envelope = JSON.parse(await readFile(request.handoffPath!, 'utf8')) as {
+      handoff: { mode: string }
+      briefSource: string
+      notes?: { content: string }
+    }
+    expect(envelope.handoff.mode).toBe('notes')
+    expect(envelope.briefSource).toBe('deterministic')
+    expect(envelope.notes?.content).toContain('Pre-fork checkpoint')
+    expect(envelope.notes?.content).not.toContain('Post-fork note')
   })
 })

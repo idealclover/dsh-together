@@ -76,6 +76,11 @@ describe('Codex seeded fork detection', () => {
     expect(codexForkSeedItem(fence('msg_final', { reason: 'blocked' }))).toBe('msg_final')
   })
 
+  it('accepts custom Responses-API models whose completed answer omits phase (unknown)', () => {
+    expect(codexForkSeedItem(fence('msg_custom', { reason: 'blocked', phase: 'unknown' }))).toBe('msg_custom')
+    expect(codexForkSeedItem(fence('msg_custom', { reason: 'completed', phase: 'unknown' }))).toBe('msg_custom')
+  })
+
   it('rejects an open cut, where the fork closes synthetic rows after the marker', () => {
     expect(codexForkSeedItem(fence('msg_final', { cut: 'mid-turn' }))).toBeUndefined()
   })
@@ -271,6 +276,28 @@ describe('Codex thread/fork protocol helper', () => {
     try {
       await expect(forkCodexThread(server.transport, '0.177.3',
         'thread-1', 'turn-cut', '/tmp/work', new AbortController().signal)).rejects.toThrow(/turn not completed|thread\/fork/u)
+    } finally { server.close() }
+  })
+
+  it('retries thread/fork without excludeTurns when an older app-server rejects that field', async () => {
+    let calls = 0
+    const server = fakeServer({
+      fork: (params) => {
+        calls += 1
+        if (params.excludeTurns !== undefined) {
+          return { error: { code: -32602, message: 'unknown field `excludeTurns`' } }
+        }
+        return { thread: { id: 'thread-fallback', forkedFromId: 'thread-1', path: 'rollout-fallback.jsonl' } }
+      },
+    })
+    try {
+      const result = await forkCodexThread(server.transport, '0.177.3',
+        'thread-1', 'turn-cut', '/tmp/work', new AbortController().signal)
+      expect(calls).toBe(2)
+      expect(result.nativeSessionId).toBe('thread-fallback')
+      const forkCalls = server.requests.filter(r => r.method === 'thread/fork')
+      expect(forkCalls[0]?.params.excludeTurns).toBe(true)
+      expect(forkCalls[1]?.params.excludeTurns).toBeUndefined()
     } finally { server.close() }
   })
 })

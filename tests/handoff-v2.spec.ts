@@ -9,6 +9,7 @@ import {
   replaceHandoffFiles, renderTranscript,
   writeTranscriptExport, DEFAULT_HANDOFF_LIMITS,
 } from '../src/handoff-v2.ts'
+import { sliceNotesAtTime } from '../src/notes-entries.ts'
 import { createHandoffDocument } from '../src/handoff.ts'
 import { testSession } from './harness.ts'
 
@@ -395,5 +396,65 @@ describe('project notes injection', () => {
     // The recorded file size is the full file, not the excerpt.
     expect(envelope.projectNotes?.bytes).toBe(total)
     expect(JSON.stringify(envelope)).toContain('projectNotes')
+  })
+})
+
+describe('synthetic context filtering, UTF-8 tail truncation, and cut-aware notes slicing', () => {
+  it('strips per-turn DSH synthetic reminders from deterministicDigest and renderTranscript', () => {
+    const session = testSession('/tmp/federated-workspace', 'handoff-v2-reminders')
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '<system-reminder>runtime cwd info</system-reminder>' }],
+      source: { kind: 'runtime-context' } as never,
+    }), { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '<system-reminder>skill catalog</system-reminder>' }],
+      source: { kind: 'skill-catalog' } as never,
+    }), { surfaceOp: 'append' })
+    session.append('user/message', user('real user question'), { surfaceOp: 'append' })
+    session.append('assistant/message', { turn: 1, step: 1, message: assistant('real answer') }, { surfaceOp: 'append' })
+    const digest = deterministicDigest(session)
+    const transcript = renderTranscript(session)
+    expect(digest).toContain('real user question')
+    expect(digest).not.toContain('runtime cwd info')
+    expect(digest).not.toContain('skill catalog')
+    expect(transcript).toContain('real user question')
+    expect(transcript).not.toContain('runtime cwd info')
+    expect(transcript).not.toContain('skill catalog')
+  })
+
+  it('truncates multibyte UTF-8 transcripts cleanly on a code-point boundary', async () => {
+    const directory = await mkdtemp('handoff-utf8-tail')
+    const session = testSession(directory, 'handoff-v2-utf8')
+    for (let index = 0; index < 80; index += 1) {
+      session.append('user/message', user(`第${String(index)}轮中文消息：${'测'.repeat(60)}`), { surfaceOp: 'append' })
+    }
+    const facts = await writeTranscriptExport(join(directory, 'transcript.md'), session, 4)
+    expect(facts.truncated).toBe(true)
+    const text = await readFile(join(directory, 'transcript.md'), 'utf8')
+    expect(text.startsWith('[… transcript truncated to the newest 4096 bytes …]')).toBe(true)
+    expect(text).toContain('第79轮中文消息')
+    expect(text).not.toContain('\uFFFD')
+  })
+
+  it('slices session notes at the fork cut timestamp while retaining preamble and undated sections', () => {
+    const notes = [
+      '# 长期目标',
+      '保持架构清晰。',
+      '',
+      '## 架构约定',
+      '无时间戳小节必须保留。',
+      '',
+      '## 2026-12-26 10:00 — 分叉前进展',
+      '完成第一阶段。',
+      '',
+      '## 2026-12-26 10:15 — 分叉后进展',
+      '绝不能泄漏到早期分叉。',
+    ].join('\n')
+    const cut = Date.UTC(2026, 11, 26, 10, 5, 0)
+    const sliced = sliceNotesAtTime(notes, cut)
+    expect(sliced).toContain('# 长期目标')
+    expect(sliced).toContain('## 架构约定')
+    expect(sliced).toContain('完成第一阶段。')
+    expect(sliced).not.toContain('绝不能泄漏到早期分叉。')
   })
 })

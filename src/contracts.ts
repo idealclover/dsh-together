@@ -87,6 +87,8 @@ export interface FederatedSessionState {
   readonly dshSessionId: string
   /** Parent DSH Session id when this Session was created as a seeded fork. */
   readonly parentSessionId?: string
+  /** First human user-message id recorded in this Session, used to identify fork lineage even when headers omit parentSession. */
+  readonly anchorUserId?: string
   readonly selected: HarnessSelection
   readonly bindings: Partial<Record<ExternalHarnessId, HarnessBinding>>
   /**

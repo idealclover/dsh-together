@@ -2262,6 +2262,16 @@ export class FederatedHarnessRuntime extends Service {
           )
         }
       }
+      // Copy pre-fork session notes (sliced at the fork cut timestamp) into
+      // the new branch so both native forks and notes+log fork fallbacks keep
+      // the exact notes that existed before the cut without leaking later turns.
+      await this.state.inheritParentNotes(payload.agent.session).catch((error: unknown) => {
+        this.ctx.logger.warn(
+          'federated-harness: could not inherit pre-fork session notes for %s: %s',
+          String(payload.agent.session.id),
+          error instanceof Error ? error.message : String(error),
+        )
+      })
     }
     // A restore or rewind feature can move the DSH log back past the turns a
     // native thread produced. Reusing that binding would continue a
@@ -2296,6 +2306,7 @@ export class FederatedHarnessRuntime extends Service {
     const priorHistory = binding === undefined
       ? payload.agent.session.deriveMessages().length
       : 0
+    const forkFallback = payload.agent.session.header.isSeeded && binding === undefined && priorHistory > 0
     const freshOnEmptySession = binding === undefined && priorHistory === 0
     const pendingHandoff = !freshOnEmptySession && (state.handoffRequired === true || binding === undefined)
     // A native slash command must not consume a pending handoff or run a source summary.
@@ -2414,6 +2425,7 @@ export class FederatedHarnessRuntime extends Service {
         emitFrame,
         nextRevision,
         contextTool: federatedMcp?.tools.includes(CONTEXT_TOOL) === true,
+        forkFallback,
       })
       // The delivery card shows the user exactly what the target harness is
       // about to receive — the full handoff prompt, strategy, and carrier
@@ -3992,6 +4004,9 @@ export class FederatedHarnessRuntime extends Service {
       if (source !== undefined && position !== undefined && Number(payload.agent.session.seq) < position) {
         state = { ...await this.state.dropBinding(payload.agent.session, source), lastRunHarness: source }
       }
+      if (payload.agent.session.header.isSeeded) {
+        await this.state.inheritParentNotes(payload.agent.session).catch(() => {})
+      }
       const limits = this.resolveHandoffLimits()
       const budget = await this.nativeCompaction.checkpointBudget(payload.agent, payload.modelSelection, messages, limits.summaryBudgetTokens, payload.signal)
       await this.nativeCompaction.handoff(payload.agent, budget, async () => {
@@ -4003,6 +4018,7 @@ export class FederatedHarnessRuntime extends Service {
           directory: this.state.handoffDirectoryFor(cwd, payload.agent.session.id),
           workspaceCwd: cwd, emitFrame: () => {}, nextRevision: () => 0,
           contextTool: false, recordCard: false,
+          ...(payload.agent.session.header.isSeeded ? { forkFallback: true } : {}),
         })
         return handoff.envelope
       }, payload.signal)
@@ -4040,6 +4056,13 @@ export class FederatedHarnessRuntime extends Service {
     readonly contextTool: boolean
     /** Native DSH records the summary in compaction events, not synthetic model steps. */
     readonly recordCard?: boolean
+    /**
+     * True when this handoff is a fallback for a seeded fork whose CLI does
+     * not support native fork at the cut (or whose native fork failed).
+     * Uses deterministic notes + pre-fork transcript delivery without calling
+     * a source harness for summarization.
+     */
+    readonly forkFallback?: boolean
   }): Promise<{ readonly envelope: HandoffEnvelope; readonly prompt: string; readonly steps: number }> {
     // The workspace's project notes ride every handoff as a bounded excerpt.
     // A missing or unreadable file is ordinary absence — readProjectNotes
@@ -4047,9 +4070,11 @@ export class FederatedHarnessRuntime extends Service {
     const projectNotes = await readProjectNotes(
       workspaceProjectNotesFile(input.workspaceCwd, this.config.handoffRoot ?? DEFAULT_HANDOFF_ROOT),
     )
+    const notes = await readNotes(join(input.directory, NOTES_FILE))
     const memoKey = [
       input.target,
       input.requestedMode,
+      input.forkFallback ? 'fork' : 'handoff',
       String(input.limits.summaryBudgetTokens),
       userMessageText(input.currentMessages),
       // Conversation-progress fingerprint: the same user text at two different
@@ -4057,30 +4082,40 @@ export class FederatedHarnessRuntime extends Service {
       // envelope would hand the target a brief the newer turns already
       // superseded. Event count is monotonic per Session and cheap to read.
       String(input.agent.session.snapshotEvents().length),
-      // Project-notes freshness: the envelope quotes the file, so an edit
-      // between turns must not be masked by a memoized envelope that carries
-      // the previous excerpt.
+      // Session- and project-notes freshness: the envelope quotes both files,
+      // so inheriting pre-fork notes or editing them between turns must never
+      // be masked by a stale memoized envelope.
+      notes?.updatedAt ?? 'no-notes',
       projectNotes?.updatedAt ?? 'no-project-notes',
     ].join('|')
     const memo = this.handoffMemo.get(String(input.agent.session.id))
     if (memo !== undefined && memo.inputKey === memoKey) {
       return { envelope: memo.envelope, prompt: memo.prompt, steps: 0 }
     }
-    const notes = await readNotes(join(input.directory, NOTES_FILE))
     // Auto walks the ladder: fresh notes carry the handoff on their own;
     // anything else routes through the source harness's summary, whose digest
     // floor keeps the envelope bounded even when no harness can be asked.
-    const source = this.summarySource(input.state, input.target)
-    const strategy: HandoffStrategy = input.requestedMode === 'auto'
-      ? notes !== undefined && !this.notesStale(notes, input.limits)
-        ? 'notes'
-        : 'summary'
-      : input.requestedMode
+    // For a fork fallback, never invoke source-harness summarization (the
+    // source thread may have moved past the fork cut or belong to a different
+    // point in history); deliver inherited pre-fork notes + pre-fork transcript.
+    const source = input.forkFallback ? undefined : this.summarySource(input.state, input.target)
+    const strategy: HandoffStrategy = input.forkFallback
+      ? input.requestedMode === 'minimal' ? 'minimal' : 'notes'
+      : input.requestedMode === 'auto'
+        ? notes !== undefined && !this.notesStale(notes, input.limits)
+          ? 'notes'
+          : 'summary'
+        : input.requestedMode
     let summary: string | undefined
     let steps = 0
     let fellBackFrom: HandoffStrategy | undefined
     let fallbackReason: string | undefined
-    if (strategy === 'summary' && source !== undefined) {
+    if (input.forkFallback) {
+      if (input.requestedMode === 'summary') {
+        fellBackFrom = 'summary'
+        fallbackReason = 'fork cut delivers pre-fork session notes and transcript without source summarization'
+      }
+    } else if (strategy === 'summary' && source !== undefined) {
       const attempt = await this.runSummarizeTurn({
         ...input,
         source,
@@ -4134,7 +4169,7 @@ export class FederatedHarnessRuntime extends Service {
       requestedMode: input.requestedMode,
       strategy,
       ...(summary === undefined ? {} : { summary }),
-      ...((strategy === 'notes' || input.requestedMode === 'auto') && notes !== undefined ? { notes } : {}),
+      ...((input.forkFallback || strategy === 'notes' || input.requestedMode === 'auto') && notes !== undefined ? { notes } : {}),
       ...(projectNotes === undefined ? {} : { projectNotes }),
       transcript,
       ...(exported.length === 0 ? {} : { attachments: exported }),

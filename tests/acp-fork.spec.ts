@@ -158,9 +158,20 @@ describe('ACP exact-tail native fork', () => {
 
     const parentDir = join(root, '.handoff', 'acp-parent')
     await mkdir(parentDir, { recursive: true })
+    await writeFile(join(parentDir, 'notes.md'), [
+      '## 2020-01-01 00:00 — Turn 1 decision',
+      '',
+      'Use deterministic notes+log handoff on mid-history fork.',
+      '',
+      '## 2099-01-01 00:00 — Later branch note',
+      '',
+      'Do not leak post-cut decisions.',
+    ].join('\n'), 'utf8')
+    const anchorUserId = String(parent.snapshotEvents().find(e => e.type === 'user/message')?.data.id ?? '')
     await writeFile(join(parentDir, 'state.v1.json'), JSON.stringify({
       schema: 'dsh.federated.state.v1',
       dshSessionId: 'acp-parent',
+      anchorUserId,
       selected: { harness: 'opencode', mode: 'default', model: 'opencode-model' },
       bindings: {
         opencode: {
@@ -229,15 +240,19 @@ describe('ACP exact-tail native fork', () => {
     )
     expect(midState.bindings.opencode?.nativeSessionId).toBe('acp-fresh-handoff')
 
-    // Verify same-harness rewind does NOT mislabel route.from as 'dsh'
+    // Verify same-harness rewind uses notes+log delivery and slices post-cut notes
     const midEnvelope = JSON.parse(await readFile(midReq.handoffPath!, 'utf8')) as {
       route: { from: string; to: string; mode: string }
       handoff: { mode: string; fallbackReason?: string }
       briefSource: string
+      notes?: { content: string }
     }
     expect(midEnvelope.route.from).toBe('opencode')
     expect(midEnvelope.route.to).toBe('opencode')
+    expect(midEnvelope.handoff.mode).toBe('notes')
     expect(midEnvelope.briefSource).toBe('deterministic')
+    expect(midEnvelope.notes?.content).toContain('Use deterministic notes+log handoff on mid-history fork.')
+    expect(midEnvelope.notes?.content).not.toContain('Do not leak post-cut decisions.')
 
     // 3. Seeded fork (as created by Message Rewind: no parentSession header, copied transcript)
     const seededChild = ctx.sessions.create(SessionId('acp-seeded-rewind'), { meta: { cwd: root, delegationDepth: 0 } })
@@ -278,5 +293,26 @@ describe('ACP exact-tail native fork', () => {
     expect(seededEnvelope.route.to).toBe('opencode')
     expect(seededEnvelope.briefSource).toBe('deterministic')
     expect(seededEnvelope.handoff.fallbackReason ?? '').not.toContain('no DSH summary model')
+
+    // 4. Tail fork without parentSession header (published Desktop fork behavior):
+    // anchorUserId resolves the parent binding so native ACP session/fork still fires.
+    const headlessTail = ctx.sessions.create(SessionId('acp-headless-tail'), {
+      seed: parent.snapshotEvents(),
+      inheritedEventCount: parent.snapshotEvents().length as never,
+      meta: { cwd: root, isSeeded: true, delegationDepth: 0 },
+    })
+    const headlessAgent = makeAgent(headlessTail)
+    headlessTail.append('turn/start', { turn: 3 })
+    const headlessMsg = user('continue without parentSession header')
+    headlessTail.append('user/message', headlessMsg, { surfaceOp: 'append' })
+    await testPreStep(ctx, ctx, 'agent/pre-step', {
+      agent: headlessAgent, messages: [headlessMsg], turn: 3, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter', messages: [headlessMsg] }))
+
+    expect(forkThread).toHaveBeenCalledTimes(2)
+    expect(forkThread).toHaveBeenLastCalledWith('acp-parent-native', '', root, expect.any(AbortSignal), 'opencode-model')
+    const headlessReq = runTurn.mock.calls[3]![0] as HarnessTurnRequest
+    expect(headlessReq.binding?.nativeSessionId).toBe('acp-forked-tail')
+    expect(headlessReq.handoffPath).toBeUndefined()
   })
 })

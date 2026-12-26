@@ -165,6 +165,25 @@ export interface HandoffAttachment {
 const IMAGE_MARKER = '[image attachment]'
 
 /**
+ * Per-turn synthetic reminders injected by DSH (`<system-reminder>` blocks
+ * naming runtime cwd, skill catalog, wall-clock time, or PTC mode). They
+ * repeat every turn and belong to the current runtime, never to the prior
+ * conversation carried across a handoff or fork.
+ */
+const SYNTHETIC_CONTEXT_KINDS: ReadonlySet<string> = new Set([
+  'runtime-context',
+  'skill-catalog',
+  'time-context',
+  'ptc-mode',
+])
+
+function isSyntheticContextReminder(message: Message): boolean {
+  if (message.role !== 'user') return false
+  const kind = (message.source as { readonly kind?: unknown } | undefined)?.kind
+  return typeof kind === 'string' && SYNTHETIC_CONTEXT_KINDS.has(kind)
+}
+
+/**
  * Text blocks of one message joined; tool blocks render as their input and
  * image blocks as a marker (or the exported file path when the caller has
  * exported the bytes).
@@ -215,6 +234,37 @@ function clipUtf8(text: string, capBytes: number): string {
 }
 
 /**
+ * Keep at most the newest `capBytes` UTF-8 bytes of `text`, advancing past any
+ * split multi-byte sequence so the excerpt never starts with a replacement
+ * character (`\uFFFD`).
+ */
+function clipUtf8Tail(text: string, capBytes: number): string {
+  if (capBytes <= 0) return ''
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.byteLength <= capBytes) return text
+  let start = bytes.byteLength - capBytes
+  while (start < bytes.byteLength && ((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1
+  return bytes.toString('utf8', start)
+}
+
+function renderTranscriptEntry(
+  message: Message,
+  attachmentPaths?: ReadonlyMap<string, string>,
+  projectUser?: (message: UserMessage) => UserMessage,
+): string | undefined {
+  if (!isHandoffMessage(message) || isSyntheticContextReminder(message)) return undefined
+  // Full history retains progress in native order. The digest above reads
+  // only the answer when selecting the latest assistant response.
+  const full = message.role === 'assistant' ? { ...message, content: transcriptContent(message) } : message
+  let text = messageText(full, attachmentPaths, projectUser).trim()
+  if (text === '') return undefined
+  if (message.role === 'system' && text.length > TRANSCRIPT_SYSTEM_CAP_CHARS) {
+    text = `${text.slice(0, TRANSCRIPT_SYSTEM_CAP_CHARS)}\n[… the DSH system prompt head is kept; the tool-instruction tail is omitted …]`
+  }
+  return `### ${message.role}\n${text}\n`
+}
+
+/**
  * Deterministic digest built purely from DSH's own session log. It is the
  * stable handoff fallback: no harness, MCP server, or model request takes
  * part, so a dead or quota-exhausted previous harness can never block the
@@ -230,7 +280,7 @@ export function deterministicDigest(session: Session, projectUser?: (message: Us
   let budget = DIGEST_USER_BUDGET_CHARS
   for (let index = messages.length - 1; index >= 0 && budget > 0; index -= 1) {
     const message = messages[index]
-    if (message === undefined || message.role !== 'user' || !isHandoffMessage(message)) continue
+    if (message === undefined || message.role !== 'user' || !isHandoffMessage(message) || isSyntheticContextReminder(message)) continue
     const text = messageText(message, undefined, projectUser).trim()
     if (text === '') continue
     const item = clip(text, DIGEST_USER_ITEM_CAP_CHARS).replace(/\s+/gu, ' ')
@@ -270,27 +320,19 @@ export function renderTranscript(
   attachmentPaths?: ReadonlyMap<string, string>,
   projectUser?: (message: UserMessage) => UserMessage,
 ): string {
-  const lines: string[] = []
+  const entries: string[] = []
   for (const message of session.deriveMessages()) {
-    if (!isHandoffMessage(message)) continue
-    // Full history retains progress in native order. The digest above reads
-    // only the answer when selecting the latest assistant response.
-    const full = message.role === 'assistant' ? { ...message, content: transcriptContent(message) } : message
-    let text = messageText(full, attachmentPaths, projectUser).trim()
-    if (text === '') continue
-    if (message.role === 'system' && text.length > TRANSCRIPT_SYSTEM_CAP_CHARS) {
-      text = `${text.slice(0, TRANSCRIPT_SYSTEM_CAP_CHARS)}\n[… the DSH system prompt head is kept; the tool-instruction tail is omitted …]`
-    }
-    lines.push(`### ${message.role}`, text, '')
+    const entry = renderTranscriptEntry(message, attachmentPaths, projectUser)
+    if (entry !== undefined) entries.push(entry)
   }
-  return lines.join('\n')
+  return entries.join('\n')
 }
 
 /**
  * Write the tail-capped plain-text transcript export next to the envelope.
- * The cap keeps the file a bounded reader target however long the session
- * grew, and the header states the cut so the reader knows the beginning is
- * gone.
+ * Renders from newest to oldest and stops as soon as the UTF-8 byte cap is
+ * reached so very long sessions stay fast and bounded in memory without
+ * splitting multi-byte characters.
  * @param path - Destination file path.
  * @param session - Session whose model surface is exported.
  * @param tailKiB - Tail cap in KiB.
@@ -304,13 +346,36 @@ export async function writeTranscriptExport(
   tailKiB: number,
   attachmentPaths?: ReadonlyMap<string, string>,
 ): Promise<HandoffEnvelope['transcript']> {
-  const full = Buffer.from(renderTranscript(session, attachmentPaths), 'utf8')
   const cap = Math.max(1, tailKiB) * 1024
-  const truncated = full.byteLength > cap
-  const body = truncated ? full.subarray(full.byteLength - cap) : full
+  const messages = session.deriveMessages()
+  const keptReversed: string[] = []
+  let usedBytes = 0
+  let truncated = false
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message === undefined) continue
+    const entry = renderTranscriptEntry(message, attachmentPaths)
+    if (entry === undefined) continue
+    const separatorBytes = keptReversed.length === 0 ? 0 : 1
+    const entryBytes = Buffer.byteLength(entry, 'utf8')
+    if (usedBytes + separatorBytes + entryBytes <= cap) {
+      keptReversed.push(entry)
+      usedBytes += separatorBytes + entryBytes
+      continue
+    }
+    truncated = true
+    const remaining = cap - usedBytes - separatorBytes
+    if (remaining > 0) {
+      const partial = clipUtf8Tail(entry, remaining)
+      if (partial !== '') keptReversed.push(partial)
+    }
+    break
+  }
+  keptReversed.reverse()
+  const body = keptReversed.join('\n')
   const text = truncated
-    ? `[… transcript truncated to the newest ${String(cap)} bytes …]\n\n${body.toString('utf8')}`
-    : body.toString('utf8')
+    ? `[… transcript truncated to the newest ${String(cap)} bytes …]\n\n${body}`
+    : body
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
@@ -321,11 +386,12 @@ export async function writeTranscriptExport(
   }
   const events = session.snapshotEvents()
   const lastSeq = events.length === 0 ? 0 : Number(events[events.length - 1]?.seq ?? 0)
+  const payload = `${text}\n`
   return {
     path,
     lastSeq,
-    bytes: Buffer.byteLength(`${text}\n`, 'utf8'),
-    sha256: createHash('sha256').update(`${text}\n`, 'utf8').digest('hex'),
+    bytes: Buffer.byteLength(payload, 'utf8'),
+    sha256: createHash('sha256').update(payload, 'utf8').digest('hex'),
     truncated,
   }
 }
@@ -596,7 +662,9 @@ export function handoffV2ContextPrompt(directory: string, envelope: HandoffEnvel
     : 'The envelope carries no brief: read the transcript for the context you need before acting.'
   const notes = envelope.notes !== undefined
     ? `Notes maintained across harnesses are in the envelope${envelope.notes.stale ? ' (stale — verify against the transcript)' : ''}.`
-    : 'No cross-harness notes were maintained.'
+    : envelope.handoff.mode === 'notes'
+      ? 'No session notes were recorded before this handoff; rely on the brief and the exported transcript for prior context.'
+      : 'No cross-harness notes were maintained.'
   // Project notes are injected here so a harness that never read them starts
   // from the workspace's durable facts; the excerpt is bounded, so the file
   // path stays the read target for the rest.

@@ -39,13 +39,26 @@ export async function forkCodexThread(
   await transport.request('initialize', codexInitializeParams(clientVersion), signal)
   transport.notify('initialized')
   await transport.flush()
-  const response = await transport.request('thread/fork', {
+  const baseParams = {
     threadId,
     lastTurnId,
     cwd,
-    excludeTurns: true,
     ...(model === undefined ? {} : { model }),
-  }, signal) as { readonly thread?: CodexThreadFacts } | undefined
+  }
+  let response: { readonly thread?: CodexThreadFacts } | undefined
+  try {
+    response = await transport.request('thread/fork', {
+      ...baseParams,
+      excludeTurns: true,
+    }, signal) as { readonly thread?: CodexThreadFacts } | undefined
+  } catch (error: unknown) {
+    if (signal.aborted) throw error
+    const message = error instanceof Error ? error.message : String(error)
+    // Older Codex CLI builds accept `lastTurnId` on `thread/fork` without
+    // knowing the newer `excludeTurns` optimization flag.
+    if (!/excludeTurns|unknown field/iu.test(message)) throw error
+    response = await transport.request('thread/fork', baseParams, signal) as { readonly thread?: CodexThreadFacts } | undefined
+  }
   const thread = response?.thread
   if (typeof thread?.id !== 'string' || thread.id === '' || thread.id === threadId) {
     throw new Error('Codex returned no new thread for the fork')
