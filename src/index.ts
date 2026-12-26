@@ -91,6 +91,30 @@ export {
   type TogetherSessionSelection,
   type TogetherWorkerSelectionOptions,
 } from './together-host-api.ts'
+export {
+  isSyntheticToolAllowed,
+  normalizeSyntheticToolName,
+  syntheticToolPolicyGuardrail,
+  type AfterTurnContext,
+  type HarnessResponseRequest,
+  type HarnessResponseResult,
+  type HarnessResponseSession,
+  type HarnessResponseSessionConfig,
+  type HarnessResponseSessionSendRequest,
+  type SyntheticPromptOptions,
+  type SyntheticPromptPresentation,
+  type SyntheticToolPolicy,
+  type SyntheticTurnResult,
+  type TogetherResponsesApi,
+  type TurnPromptHook,
+  type TurnSuffixContext,
+} from './synthetic-prompts.ts'
+export {
+  SyntheticToolProjector,
+  type SyntheticProjectorSummary,
+  type SyntheticToolCardPresentation,
+} from './synthetic-projector.ts'
+export { createTogetherResponsesApi } from './responses-api.ts'
 export { type SharedBundleRegistration } from './plugin-bundles.ts'
 export {
   SHARED_CAPABILITIES_CATALOG_ROUTE,

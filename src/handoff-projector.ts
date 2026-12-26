@@ -65,9 +65,10 @@ export class HandoffSummarizeProjector {
     private readonly card: HandoffCardArguments,
   ) {}
 
-  /** Open the host-initiated card's step, or consume no step in collection-only mode. */
+  /** Open the host-initiated card's step and immediately show the preparing card, or consume no step in collection-only mode. */
   begin(): void {
     this.projector?.begin([])
+    this.projector?.beginToolPreparation(this.nativeId, HANDOFF_TOOL_NAME)
   }
 
   /**

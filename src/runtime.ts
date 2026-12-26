@@ -30,7 +30,7 @@ import type { Agent, AssistantStreamFrame, PreStepDecision } from '@deepseek-ai/
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
-import { ToolCallId, type UserMessage, type GenerateOptions, type LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createAssistantMessage, createUserMessage, type UserMessage, type GenerateOptions, type LlmCallConfig, type RequestMessage, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { NativeCommandDirectory } from './command-directory.ts'
 import { clearCompaction, currentThread, isCompactMode, type CommandDiscovery, type NativeCommand } from './session-commands.ts'
@@ -64,6 +64,15 @@ import {
   type HandoffStrategy,
 } from './handoff-v2.ts'
 import { HandoffSummarizeProjector, HANDOFF_TOOL_NAME, logHandoffDeliverCard } from './handoff-projector.ts'
+import { SyntheticToolProjector } from './synthetic-projector.ts'
+import {
+  isSyntheticToolAllowed,
+  syntheticToolPolicyGuardrail,
+  type SyntheticPromptOptions,
+  type SyntheticTurnResult,
+  type TurnPromptHook,
+  type TurnSuffixContext,
+} from './synthetic-prompts.ts'
 import {
   CONTEXT_TOOL, CONTEXT_TRANSCRIPT_FILE, federatedMcpLaunch, GOAL_UPDATE_TOOL, JOB_KILL_TOOL, JOB_OUTPUT_TOOL,
   JOB_RUN_TOOL, NOTES_APPEND_TOOL, NOTES_READ_TOOL, NOTES_WRITE_TOOL, notesMechanismPrompt, OPEN_FILE_TOOL,
@@ -262,10 +271,11 @@ export function lastProjectedNativeItem(
     const event = events[index]
     if (event === undefined) continue
     if (event.type === 'tool/call') {
-      // The handoff summarization card is a DSH-synthesized row: it names no
-      // native item, so the resume scan must not mistake it for one.
+      // The handoff summarization card and synthetic prompt cards are DSH-synthesized
+      // rows: they name no native item, so the resume scan must not mistake them for one.
       if (event.data.name === HANDOFF_TOOL_NAME) continue
       const callId = String(event.data.callId)
+      if (callId.startsWith(`${harness}:synthetic-`)) continue
       if (callId.startsWith(`${harness}:`)) return callId.slice(harness.length + 1)
       continue
     }
@@ -465,11 +475,34 @@ export interface ExtensionPrompt {
   /** Same stable key as the native DSH section, so both settings views agree. */
   readonly id: string
   readonly label: string
-  readonly text: string
+  /** Static prompt text, or a dynamic getter evaluated on each turn/catalog read. */
+  readonly text: string | (() => string)
   /** Keep this section enabled while registered, including in the native DSH prompt. */
   readonly alwaysShared?: boolean
   /** Runs after projection even if external instructions are disabled. */
   readonly completed?: (session: Agent['session'], turn: number, signal: AbortSignal) => void | Promise<void>
+}
+
+interface PendingSyntheticRequest {
+  readonly id: string
+  readonly options: SyntheticPromptOptions
+  readonly resolve: (result: SyntheticTurnResult) => void
+  readonly reject: (error: unknown) => void
+}
+
+const MAX_AFTER_TURN_HOOKS = 3
+const DEFAULT_SYNTHETIC_TIMEOUT_MS = 90_000
+
+function resolveExtensionPromptText(prompt: ExtensionPrompt): string {
+  if (typeof prompt.text === 'function') {
+    try {
+      const value = prompt.text()
+      return typeof value === 'string' ? value.trim() : ''
+    } catch {
+      return ''
+    }
+  }
+  return prompt.text.trim()
 }
 
 /** Registration options for extension-contributed always-available DSH tools. */
@@ -547,6 +580,211 @@ export class FederatedHarnessRuntime extends Service {
   private readonly providers = new Map<ExternalHarnessId, HarnessProvider>()
   private readonly extensionPrompts = new Map<string, ExtensionPrompt>()
   private readonly sharedBundles = new Map<string, SharedBundleRegistration>()
+  private readonly turnHooks = new Map<string, TurnPromptHook>()
+  private readonly pendingSynthetic = new Map<string, PendingSyntheticRequest>()
+  private readonly dshAfterTurnRan = new WeakMap<Agent['session'], Map<number, Set<string>>>()
+  private readonly dshSyntheticTurns = new WeakMap<Agent['session'], Map<number, PendingSyntheticRequest>>()
+
+  /**
+   * Register a declarative turn prompt hook (`appendUserSuffix` and/or `afterTurn`).
+   * Hooks run in ascending `order` (default 100) and are isolated so a failing hook
+   * never breaks the user's primary turn.
+   * @param hook - Hook descriptor with unique stable `id`.
+   * @returns Disposer removing this hook registration.
+   */
+  registerTurnHook(hook: TurnPromptHook): () => void {
+    const id = hook.id.trim()
+    if (!id || this.turnHooks.has(id)) {
+      throw new Error(`Invalid or duplicate turn prompt hook: ${hook.id}`)
+    }
+    this.turnHooks.set(id, hook)
+    return () => {
+      if (this.turnHooks.get(id) === hook) this.turnHooks.delete(id)
+    }
+  }
+
+  private sortedTurnHooks(): readonly TurnPromptHook[] {
+    return [...this.turnHooks.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+  }
+
+  private async collectUserSuffixes(context: TurnSuffixContext): Promise<string[]> {
+    const out: string[] = []
+    for (const hook of this.sortedTurnHooks()) {
+      if (!hook.appendUserSuffix) continue
+      if (context.signal.aborted) break
+      try {
+        const suffix = await hook.appendUserSuffix(context)
+        if (typeof suffix === 'string' && suffix.trim() !== '') {
+          out.push(suffix.trim())
+        }
+      } catch (error: unknown) {
+        this.ctx.logger.warn(
+          'federated-harness: turn hook "%s" appendUserSuffix failed: %s',
+          hook.id,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+    }
+    return out
+  }
+
+  /**
+   * Send a hidden system-authored user prompt into an active DSH session.
+   * - `presentation.mode === 'visible'`: hides the prompt; streams Harness output normally into Chat.
+   * - `presentation.mode === 'silent'`: hides both prompt and output from Chat; returns result to caller.
+   * - `presentation.mode === 'tool-card'`: folds execution into one synthetic tool card (with optional final assistant step).
+   */
+  async sendHiddenPrompt(agent: Agent, options: SyntheticPromptOptions): Promise<SyntheticTurnResult> {
+    options.signal?.throwIfAborted()
+    const state = await this.state.read(agent.session)
+    if (state.selected.harness === 'dsh' && options.presentation.mode === 'silent') {
+      return this.runDshSilentSynthetic(agent, options, options.signal)
+    }
+    const requestId = crypto.randomUUID()
+    const textWithGuardrail = state.selected.harness === 'dsh'
+      ? options.prompt + syntheticToolPolicyGuardrail(options.toolPolicy)
+      : options.prompt
+    return new Promise<SyntheticTurnResult>((resolve, reject) => {
+      let settled = false
+      const cleanupAbort = () => {
+        options.signal?.removeEventListener('abort', onAbort)
+      }
+      const finishResolve = (result: SyntheticTurnResult) => {
+        if (settled) return
+        settled = true
+        cleanupAbort()
+        resolve(result)
+      }
+      const finishReject = (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanupAbort()
+        reject(error)
+      }
+      const onAbort = () => {
+        const removed = this.pendingSynthetic.delete(requestId)
+        if (removed) {
+          finishReject(options.signal?.reason ?? new Error('Synthetic prompt aborted'))
+        }
+      }
+      if (options.signal) {
+        if (options.signal.aborted) {
+          finishReject(options.signal.reason ?? new Error('Synthetic prompt aborted'))
+          return
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true })
+      }
+      this.pendingSynthetic.set(requestId, {
+        id: requestId,
+        options,
+        resolve: finishResolve,
+        reject: finishReject,
+      })
+      try {
+        agent.followup(createUserMessage({
+          source: {
+            kind: 'federated-synthetic',
+            phase: 'prompt',
+            requestId,
+            form: 'notice',
+            summary: options.summary ?? 'Synthetic prompt',
+          },
+          content: [{ type: 'text', text: textWithGuardrail }],
+        }))
+      } catch (error: unknown) {
+        this.pendingSynthetic.delete(requestId)
+        finishReject(error)
+      }
+    })
+  }
+
+  private async runDshSilentSynthetic(
+    agent: Agent,
+    options: SyntheticPromptOptions,
+    parentSignal?: AbortSignal,
+  ): Promise<SyntheticTurnResult> {
+    const llm = this.ctx.get('llm')
+    if (!llm) throw new Error('federated-harness: DSH llm service unavailable for silent synthetic prompt')
+    const controller = (agent as Agent & { readonly model?: { current?(): Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'> | undefined } }).model
+    const current = controller?.current?.()
+    const derived = agent.session.deriveMessages()
+    const lastAssistant = derived.findLast(msg => msg.role === 'assistant')
+    const provider = current?.provider ?? (lastAssistant?.role === 'assistant' ? lastAssistant.source.provider : undefined)
+    const model = current?.model ?? (lastAssistant?.role === 'assistant' ? lastAssistant.source.model : undefined)
+    if (!provider || !model) {
+      throw new Error('federated-harness: cannot resolve DSH provider/model for silent synthetic prompt')
+    }
+    const timeoutController = new AbortController()
+    const timeoutMs = options.timeoutMs ?? DEFAULT_SYNTHETIC_TIMEOUT_MS
+    const timer = setTimeout(() => timeoutController.abort(new Error(`Synthetic prompt timed out after ${timeoutMs}ms`)), timeoutMs)
+    timer.unref?.()
+    const signals: AbortSignal[] = [timeoutController.signal]
+    if (parentSignal) signals.push(parentSignal)
+    if (options.signal && options.signal !== parentSignal) signals.push(options.signal)
+    const signal = AbortSignal.any(signals)
+    const messages: RequestMessage[] = []
+    for (const msg of derived) {
+      if (msg.role === 'user') {
+        const text = msg.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim()
+        if (text !== '') messages.push({ role: 'user', content: [{ type: 'text', text }] })
+      } else if (msg.role === 'assistant') {
+        const text = msg.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim()
+        if (text !== '') {
+          messages.push(createAssistantMessage({
+            content: [{ type: 'text', text }],
+            source: { provider: msg.source.provider, model: msg.source.model },
+          }))
+        }
+      }
+    }
+    messages.push({
+      role: 'user',
+      content: [{ type: 'text', text: options.prompt + syntheticToolPolicyGuardrail(options.toolPolicy) }],
+    })
+    let text = ''
+    let usage: TokenUsage | undefined
+    const syntheticId = `dsh-silent-${crypto.randomUUID()}`
+    try {
+      for await (const chunk of llm.stream({
+        provider,
+        model,
+        ...(current?.reasoningEffort ? { reasoningEffort: current.reasoningEffort } : {}),
+        messages,
+        signal,
+      })) {
+        signal.throwIfAborted()
+        if (chunk.type === 'text-delta') {
+          text += chunk.text
+          options.onEvent?.({ type: 'assistant-delta', id: syntheticId, text: chunk.text })
+        } else if (chunk.type === 'reasoning-delta') {
+          options.onEvent?.({ type: 'assistant-delta', id: syntheticId, text: chunk.text, channel: 'reasoning' })
+        } else if (chunk.type === 'usage') {
+          usage = chunk.usage
+        } else if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
+          const msg = chunk.reason.failure.message || chunk.reason.kind
+          throw new Error(`Synthetic silent DSH prompt failed: ${msg}`)
+        }
+      }
+      options.onEvent?.({
+        type: 'assistant',
+        id: syntheticId,
+        phase: 'final',
+        content: [{ type: 'text', text }],
+        model,
+        ...(usage === undefined ? {} : { usage }),
+      })
+      return {
+        text,
+        harness: 'dsh',
+        model,
+        stepsConsumed: 0,
+        calledTools: [],
+        ...(usage === undefined ? {} : { usage }),
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   /**
    * Explicitly declare a capability bundle linking one plugin's DSH tools and
@@ -585,7 +823,8 @@ export class FederatedHarnessRuntime extends Service {
    * @returns Disposer for this registration only.
    */
   registerExtensionPrompt(prompt: ExtensionPrompt): () => void {
-    if (!prompt.id.trim() || !prompt.label.trim() || !prompt.text.trim() || this.extensionPrompts.has(prompt.id)) {
+    const validText = typeof prompt.text === 'function' || prompt.text.trim() !== ''
+    if (!prompt.id.trim() || !prompt.label.trim() || !validText || this.extensionPrompts.has(prompt.id)) {
       throw new Error(`Invalid or duplicate extension prompt: ${prompt.id}`)
     }
     this.extensionPrompts.set(prompt.id, prompt)
@@ -610,18 +849,23 @@ export class FederatedHarnessRuntime extends Service {
    */
   extensionPromptCatalog(catalog: DshPromptCatalog): DshPromptCatalog {
     const sections = new Map(catalog.sections.map(row => [row.name, row]))
-    for (const { id, text, alwaysShared } of this.extensionPrompts.values()) {
+    for (const prompt of this.extensionPrompts.values()) {
+      const { id, alwaysShared } = prompt
+      const resolved = resolveExtensionPromptText(prompt)
       const native = sections.get(id) ?? { name: id, text: '', chars: 0, category: 'plugin' as const, index: sections.size }
-      sections.set(id, { ...native, externalText: text.trim(), alwaysShared: alwaysShared === true })
+      sections.set(id, { ...native, externalText: resolved, alwaysShared: alwaysShared === true })
     }
     return { ...catalog, sections: [...sections.values()] }
   }
 
   private async externalSections(agent: Agent, selections: DshPromptSelections | undefined, harness: ExternalHarnessId) {
     const sections = await this.config.collectDshSections?.(agent, selections, harness, this.extensionPrompts) ?? []
-    const texts = new Set(sections.map(text => text.trim()))
-    for (const { id, text } of this.extensionPrompts.values()) {
-      if (this.isAlwaysSharedPrompt(id) || resolveDshSectionState(selections, harness, id).enabled) texts.add(text.trim())
+    const texts = new Set(sections.map(text => text.trim()).filter(Boolean))
+    for (const prompt of this.extensionPrompts.values()) {
+      if (this.isAlwaysSharedPrompt(prompt.id) || resolveDshSectionState(selections, harness, prompt.id).enabled) {
+        const resolved = resolveExtensionPromptText(prompt)
+        if (resolved !== '') texts.add(resolved)
+      }
     }
     return [...texts]
   }
@@ -967,7 +1211,25 @@ export class FederatedHarnessRuntime extends Service {
       })()
     }, { global: true, prepend: true })
     ctx.on('session/event', (session, event) => {
-      if (event.type === 'turn/end') this.handoffCompactionGuards.delete(session.id)
+      if (event.type === 'turn/end') {
+        this.handoffCompactionGuards.delete(session.id)
+        this.dshAfterTurnRan.get(session)?.delete(event.data.turn)
+        const pendingMap = this.dshSyntheticTurns.get(session)
+        const pending = pendingMap?.get(event.data.turn)
+        if (pending) {
+          pendingMap?.delete(event.data.turn)
+          this.settleDshSyntheticTurn(session, event.data.turn, event.data.reason, pending)
+        }
+      }
+    })
+    ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
+      if (isIsolatedAgent(agent) || isFederatedMember(agent.session)) return
+      if (this.turnHooks.size === 0 || signal.aborted) return
+      const state = await this.state.read(agent.session)
+      if (state.selected.harness !== 'dsh') return
+      if (this.dshSyntheticTurns.get(agent.session)?.has(turn)) return
+      if (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.some(m => m.source.kind === 'user')) return
+      await this.runDshAfterTurnHooks(agent, turn, signal)
     })
     ctx.effect(() => () => {
       if (this.toolRequestPoller !== undefined) clearInterval(this.toolRequestPoller)
@@ -1863,6 +2125,17 @@ export class FederatedHarnessRuntime extends Service {
       || decision.messages.some(message => message.source.kind === 'user') || continuation !== undefined)) {
       throw new Error('Native commands must run separately from other inputs.')
     }
+    const syntheticMessage = decision.messages.find(message =>
+      message.source.kind === 'federated-synthetic' && message.source.phase === 'prompt')
+    const syntheticRequestId = syntheticMessage?.source.kind === 'federated-synthetic'
+      ? syntheticMessage.source.requestId
+      : undefined
+    const pendingSynthetic = syntheticRequestId !== undefined
+      ? this.pendingSynthetic.get(syntheticRequestId)
+      : undefined
+    if (syntheticRequestId !== undefined && pendingSynthetic !== undefined) {
+      this.pendingSynthetic.delete(syntheticRequestId)
+    }
     if (payload.step === 1 && !this.usesEphemeralEffort(payload.agent.session)) this.recordModelEffort(state.selected)
     // The native loop owns its steps and admitted input. An external leg's
     // oversized surface is replaced before returning, without synthetic steps.
@@ -1874,21 +2147,84 @@ export class FederatedHarnessRuntime extends Service {
       } else {
         for (const other of this.providers.values()) await other.closeSession?.(payload.agent.session.id)
       }
+      if (pendingSynthetic !== undefined) {
+        let map = this.dshSyntheticTurns.get(payload.agent.session)
+        if (map === undefined) {
+          map = new Map()
+          this.dshSyntheticTurns.set(payload.agent.session, map)
+        }
+        map.set(payload.turn, pendingSynthetic)
+        return decision
+      }
+      if (
+        payload.step === 1
+        && this.turnHooks.size > 0
+        && !command
+        && decision.messages.some(message => message.source.kind === 'user')
+        && !decision.messages.some(message => message.source.kind === 'federated-synthetic')
+      ) {
+        const suffixes = await this.collectUserSuffixes({
+          agent: payload.agent,
+          session: payload.agent.session,
+          harness: 'dsh',
+          turn: payload.turn,
+          userText: userMessageText(decision.messages),
+          signal: payload.signal,
+        })
+        if (suffixes.length > 0 && !payload.signal.aborted) {
+          return {
+            ...decision,
+            messages: [
+              ...decision.messages,
+              createUserMessage({
+                source: {
+                  kind: 'federated-synthetic',
+                  phase: 'suffix',
+                  form: 'notice',
+                  summary: 'Turn prompt hook',
+                },
+                content: [{ type: 'text', text: suffixes.join('\n\n') }],
+              }),
+            ],
+          }
+        }
+      }
       return decision
     }
     for (const [id, other] of this.providers) {
       if (id !== harness) await other.closeSession?.(payload.agent.session.id)
     }
-    const loggedMessages = decision.messages.map(originalReferenceMessage)
-    const modelMessages = decision.messages.map(message => this.modelInput(message))
     const provider = this.providers.get(harness)
     if (provider === undefined) {
-      throw new Error(`federated-harness: selected Harness "${harness}" is not enabled`)
+      const error = new Error(`federated-harness: selected Harness "${harness}" is not enabled`)
+      if (pendingSynthetic !== undefined) {
+        pendingSynthetic.reject(error)
+        return { kind: 'reject' }
+      }
+      throw error
     }
     const cwd = payload.agent.session.header.cwd
     if (cwd === undefined) {
-      throw new Error('federated-harness: external Harness turns require a Session workspace')
+      const error = new Error('federated-harness: external Harness turns require a Session workspace')
+      if (pendingSynthetic !== undefined) {
+        pendingSynthetic.reject(error)
+        return { kind: 'reject' }
+      }
+      throw error
     }
+    if (pendingSynthetic !== undefined) {
+      return this.executeExternalSyntheticRequest({
+        payload,
+        state,
+        harness,
+        provider,
+        cwd,
+        permission,
+        pending: pendingSynthetic,
+      })
+    }
+    const loggedMessages = decision.messages.map(originalReferenceMessage)
+    const modelMessages = decision.messages.map(message => this.modelInput(message))
     // A seeded fork inherits its parent's transcript but no sidecar, so it has
     // no native binding of its own. Codex forks a new thread at the completed
     // turn closing the prefix; Claude forks an independent session through the
@@ -2228,7 +2564,19 @@ export class FederatedHarnessRuntime extends Service {
       const planExitNote = sharedPlanExitNote(state.selected.mode, harness, toolTurn.lease)
       const handoffInstructions = handoff === undefined ? ''
         : handoffV2ContextPrompt(handoffDirectory, handoff.envelope, federatedMcp?.tools.includes(CONTEXT_TOOL) === true)
-      const turnInstructions = command ? '' : imageNote + planExitNote
+      const hasHumanUserMessage = decision.messages.some(message => message.source.kind === 'user')
+      const hookSuffixes = !command && continuation === undefined && hasHumanUserMessage && this.turnHooks.size > 0
+        ? await this.collectUserSuffixes({
+          agent: payload.agent,
+          session: payload.agent.session,
+          harness,
+          turn: payload.turn,
+          userText: userMessageText(modelMessages),
+          signal: payload.signal,
+        })
+        : []
+      const hookSuffixText = hookSuffixes.length > 0 ? `\n\n${hookSuffixes.join('\n\n')}` : ''
+      const turnInstructions = command ? '' : imageNote + planExitNote + hookSuffixText
       const prompt = command && incoming ? userMessageText([incoming]) : (handoff?.prompt ?? userMessageText(modelMessages)) + turnInstructions
       // Only the instruction portions of the payload belong in diagnostics.
       const promptInstructions = [handoffInstructions, turnInstructions].filter(Boolean)
@@ -2248,6 +2596,8 @@ export class FederatedHarnessRuntime extends Service {
         : undefined
       const agent = payload.agent
       let advertised: { thread: string; rows: readonly NativeCommand[] } | undefined
+      let mainLastAssistantText = ''
+      const mainCalledTools: string[] = []
       const result = await this.runProfileTurn(provider, {
         agent,
         ...(command && { nativeCommand: command.name }),
@@ -2323,6 +2673,7 @@ export class FederatedHarnessRuntime extends Service {
           // Completion carries only the call id, so the wrapper remembers each
           // started call's name and decides on the settled result.
           if (event.type === 'tool-started') {
+            mainCalledTools.push(event.name)
             startedToolNames.set(event.id, event.name)
             // The mirror case: the product's own enter call plans while the
             // DSH seat still holds default mode. The logged active event moves
@@ -2367,6 +2718,13 @@ export class FederatedHarnessRuntime extends Service {
               }
             }
           }
+          if (event.type === 'assistant') {
+            const chunk = event.content
+              .flatMap(block => block.type === 'text' ? [block.text] : [])
+              .join('')
+              .trim()
+            if (chunk !== '') mainLastAssistantText = chunk
+          }
           for (const projected of sharedEvents.accept(event)) projector.accept(projected)
         },
         steering: forwardSteer,
@@ -2387,6 +2745,89 @@ export class FederatedHarnessRuntime extends Service {
       })
       this.syncCommands(payload.agent, settled)
       payload.signal.throwIfAborted()
+      if (
+        !command
+        && continuation === undefined
+        && hasHumanUserMessage
+        && this.turnHooks.size > 0
+        && payload.agent.inbox.nextTurn.length === 0
+        && !payload.agent.inbox.nextStep.some(message => message.source.kind === 'user')
+      ) {
+        let currentStepOffset = payload.step + preLoggedSteps + (handoff?.steps ?? 0) + projector.stepsConsumed()
+        let latestBinding: HarnessBinding | undefined = settled.bindings[harness] ?? result.binding
+        let latestText = mainLastAssistantText
+        let executedAfterHooks = 0
+        for (const hook of this.sortedTurnHooks()) {
+          if (!hook.afterTurn) continue
+          if (executedAfterHooks >= MAX_AFTER_TURN_HOOKS) break
+          if (payload.signal.aborted) break
+          if (
+            payload.agent.inbox.nextTurn.length > 0
+            || payload.agent.inbox.nextStep.some(message => message.source.kind === 'user')
+          ) break
+          let hookOptions: SyntheticPromptOptions | undefined
+          try {
+            hookOptions = await hook.afterTurn({
+              agent: payload.agent,
+              session: payload.agent.session,
+              harness,
+              turn: payload.turn,
+              lastAssistantText: latestText,
+              calledTools: [...mainCalledTools],
+              signal: payload.signal,
+            })
+          } catch (error: unknown) {
+            this.ctx.logger.warn(
+              'federated-harness: turn hook "%s" afterTurn callback failed: %s',
+              hook.id,
+              error instanceof Error ? error.message : String(error),
+            )
+            continue
+          }
+          if (!hookOptions) continue
+          executedAfterHooks += 1
+          try {
+            const synth = await this.runSyntheticExternalTurn({
+              agent: payload.agent,
+              turn: payload.turn,
+              firstStep: currentStepOffset,
+              harness,
+              provider,
+              cwd,
+              state,
+              binding: latestBinding,
+              permission,
+              customSystemPrompt,
+              federatedMcp,
+              sharedToolsSignature: [...toolTurn.lease.publishedTools].sort().join(','),
+              sharedToolNames: sharedDisplayToolNames(turnSettings, toolTurn.lease.publishedTools),
+              handoffDirectory,
+              emitFrame,
+              nextRevision,
+              parentSignal: payload.signal,
+              options: hookOptions,
+            })
+            currentStepOffset += synth.result.stepsConsumed
+            if (synth.result.text.trim() !== '') latestText = synth.result.text
+            const updatedState = await commitBinding({
+              ...synth.binding,
+              projectedEvents: Number(payload.agent.session.seq),
+            })
+            latestBinding = updatedState.bindings[harness] ?? synth.binding
+          } catch (error: unknown) {
+            if (payload.signal.aborted) throw error
+            const stepAdvance = (error as { stepsConsumed?: unknown })?.stepsConsumed
+            if (typeof stepAdvance === 'number' && stepAdvance > 0) {
+              currentStepOffset += stepAdvance
+            }
+            this.ctx.logger.warn(
+              'federated-harness: afterTurn hook "%s" failed (main turn preserved): %s',
+              hook.id,
+              error instanceof Error ? error.message : String(error),
+            )
+          }
+        }
+      }
       for (const extension of [...this.extensionPrompts.values()]) {
         if (!extension.completed || this.extensionPrompts.get(extension.id) !== extension) continue
         await extension.completed(payload.agent.session, payload.turn, payload.signal)
@@ -2475,6 +2916,479 @@ export class FederatedHarnessRuntime extends Service {
       })()
     }
     return externalDecision
+  }
+
+  private settleDshSyntheticTurn(
+    session: Agent['session'],
+    turn: number,
+    reason: { readonly kind: string; readonly error?: { readonly message: string } },
+    pending: PendingSyntheticRequest,
+  ): void {
+    if (reason.kind === 'error') {
+      pending.reject(new Error(reason.error?.message ?? 'Synthetic DSH turn failed'))
+      return
+    }
+    if (reason.kind !== 'completed') {
+      pending.reject(new Error(`Synthetic DSH turn ended with ${reason.kind}`))
+      return
+    }
+    const events = session.snapshotEvents()
+    let stepsConsumed = 0
+    let text = ''
+    let model: string | undefined
+    let usage: TokenUsage | undefined
+    const calledTools: string[] = []
+    for (const event of events) {
+      if (event.type === 'step/start' && event.data.turn === turn) {
+        stepsConsumed += 1
+      } else if (event.type === 'tool/call' && event.data.turn === turn) {
+        calledTools.push(event.data.name)
+      } else if (event.type === 'assistant/message' && event.data.turn === turn && !event.data.interrupted) {
+        const chunk = event.data.message.content
+          .flatMap(block => block.type === 'text' ? [block.text] : [])
+          .join('\n')
+          .trim()
+        if (chunk !== '') text = chunk
+        model = event.data.message.source.model
+        if (event.data.usage !== undefined) usage = event.data.usage
+      }
+    }
+    pending.resolve({
+      text,
+      harness: 'dsh',
+      ...(model === undefined ? {} : { model }),
+      stepsConsumed,
+      calledTools,
+      ...(usage === undefined ? {} : { usage }),
+    })
+  }
+
+  private async runDshAfterTurnHooks(agent: Agent, turn: number, signal: AbortSignal): Promise<void> {
+    const events = agent.session.snapshotEvents()
+    let inTurn = false
+    let hasHumanUser = false
+    let lastAssistantText = ''
+    const calledTools: string[] = []
+    for (const event of events) {
+      if (event.type === 'turn/start') {
+        inTurn = event.data.turn === turn
+        continue
+      }
+      if (event.type === 'turn/end' && event.data.turn === turn) {
+        inTurn = false
+        continue
+      }
+      if (!inTurn) continue
+      if (event.type === 'user/message' && event.data.source.kind === 'user') {
+        hasHumanUser = true
+      } else if (event.type === 'tool/call' && event.data.turn === turn) {
+        calledTools.push(event.data.name)
+      } else if (event.type === 'assistant/message' && event.data.turn === turn && !event.data.interrupted) {
+        const chunk = event.data.message.content
+          .flatMap(block => block.type === 'text' ? [block.text] : [])
+          .join('\n')
+          .trim()
+        if (chunk !== '') lastAssistantText = chunk
+      }
+    }
+    if (!hasHumanUser) return
+
+    let turnMap = this.dshAfterTurnRan.get(agent.session)
+    if (turnMap === undefined) {
+      turnMap = new Map()
+      this.dshAfterTurnRan.set(agent.session, turnMap)
+    }
+    let ran = turnMap.get(turn)
+    if (ran === undefined) {
+      ran = new Set()
+      turnMap.set(turn, ran)
+    }
+    if (ran.size >= MAX_AFTER_TURN_HOOKS) return
+
+    for (const hook of this.sortedTurnHooks()) {
+      if (!hook.afterTurn || ran.has(hook.id)) continue
+      if (ran.size >= MAX_AFTER_TURN_HOOKS || signal.aborted) break
+      let hookOptions: SyntheticPromptOptions | undefined
+      try {
+        hookOptions = await hook.afterTurn({
+          agent,
+          session: agent.session,
+          harness: 'dsh',
+          turn,
+          lastAssistantText,
+          calledTools: [...calledTools],
+          signal,
+        })
+      } catch (error: unknown) {
+        this.ctx.logger.warn(
+          'federated-harness: DSH afterTurn hook "%s" callback failed: %s',
+          hook.id,
+          error instanceof Error ? error.message : String(error),
+        )
+        continue
+      }
+      if (!hookOptions) continue
+      ran.add(hook.id)
+      if (hookOptions.presentation.mode === 'silent') {
+        try {
+          await this.runDshSilentSynthetic(agent, hookOptions, signal)
+        } catch (error: unknown) {
+          if (signal.aborted) throw error
+          this.ctx.logger.warn(
+            'federated-harness: DSH silent afterTurn hook "%s" failed: %s',
+            hook.id,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+        continue
+      }
+      // On native DSH, `agent-loop` owns step numbering; steering injects a
+      // non-user context message (hidden from visible chat bubbles) so the
+      // follow-up runs cleanly inside the exact same turn before `turn/end`.
+      agent.steer(createUserMessage({
+        source: {
+          kind: 'federated-synthetic',
+          phase: 'after-turn',
+          hookId: hook.id,
+          form: 'notice',
+          summary: hookOptions.summary ?? hook.id,
+        },
+        content: [{ type: 'text', text: hookOptions.prompt + syntheticToolPolicyGuardrail(hookOptions.toolPolicy) }],
+      }))
+      return
+    }
+  }
+
+  private async executeExternalSyntheticRequest(input: {
+    readonly payload: PreStepPayload
+    readonly state: FederatedSessionState
+    readonly harness: ExternalHarnessId
+    readonly provider: HarnessProvider
+    readonly cwd: string
+    readonly permission: HarnessPermission
+    readonly pending: PendingSyntheticRequest
+  }): Promise<PreStepDecision> {
+    const { payload, state, harness, provider, cwd, permission, pending } = input
+    const handoffDirectory = this.state.handoffDirectoryFor(cwd, payload.agent.session.id)
+    let frameRevision = this.streamFrameRevisions.get(payload.agent) ?? 0
+    const agentDispatch = agentEvents(this.ctx, payload.agent)
+    const emitFrame = (frame: AssistantStreamFrame): void => {
+      agentDispatch.emit('agent/assistant-stream', { frame })
+    }
+    const nextRevision = (): number => ++frameRevision
+    const turnSettings = readRemoteBridgeSettings(this.config.remoteSettingsPath)
+    const side = sidePrompt(this.ctx, turnSettings, String(payload.agent.session.id), harness)
+    const selectedDshSections = await this.externalSections(payload.agent, side.selections, harness)
+    const configuredPrompt = systemPromptFor(turnSettings, harness, { dshSections: selectedDshSections })
+    const customSystemPrompt = [configuredPrompt, side.brief].filter(Boolean).join('\n\n') || undefined
+    const webOrigin = this.webOrigin()
+    const toolTurn = await this.prepareSharedToolTurn(
+      payload.agent,
+      handoffDirectory,
+      payload.signal,
+      payload.modelSelection,
+      state.selected.mode === 'plan' ? { harness } : undefined,
+    )
+    try {
+      await runAdmittedTurn<SharedToolTurn, void>(toolTurn, async () => {
+        this.materializeDshSkills(payload.agent, payload.signal)
+        this.startToolRequestPoller()
+        const federatedTools = this.federatedToolIds()
+        const federatedMcp = federatedMcpLaunch({
+          handoffDirectory,
+          sessionId: String(payload.agent.session.id),
+          tools: federatedTools,
+          ...(webOrigin === undefined ? {} : { httpOrigin: webOrigin }),
+          electron: process.versions.electron !== undefined,
+          cwd,
+        })
+        const synth = await this.runSyntheticExternalTurn({
+          agent: payload.agent,
+          turn: payload.turn,
+          firstStep: payload.step,
+          harness,
+          provider,
+          cwd,
+          state,
+          binding: state.bindings[harness],
+          permission,
+          customSystemPrompt,
+          federatedMcp,
+          sharedToolsSignature: [...toolTurn.lease.publishedTools].sort().join(','),
+          sharedToolNames: sharedDisplayToolNames(turnSettings, toolTurn.lease.publishedTools),
+          handoffDirectory,
+          emitFrame,
+          nextRevision,
+          parentSignal: payload.signal,
+          options: pending.options,
+        })
+        await this.state.bind(payload.agent.session, harness, {
+          ...synth.binding,
+          projectedEvents: Number(payload.agent.session.seq),
+        })
+        pending.resolve(synth.result)
+      }, turn => this.closeSharedToolTurn(turn))
+    } catch (error: unknown) {
+      pending.reject(error)
+    } finally {
+      this.streamFrameRevisions.set(payload.agent, frameRevision)
+    }
+    if (!payload.signal.aborted && (payload.agent.inbox.nextTurn.length > 0 || pendingAsyncWakeNotice(payload.agent) !== undefined)) {
+      const agent = payload.agent
+      void (async () => {
+        try {
+          await agent.whenIdle()
+          const next = agent.inbox.nextTurn[0] ?? pendingAsyncWakeNotice(agent)
+          if (next === undefined) return
+          agent.inbox.remove(next.id)
+          agent.followup(next)
+        } catch (error: unknown) {
+          this.ctx.logger.warn(
+            'federated-harness: queued-message wake failed after synthetic turn: %s',
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      })()
+    }
+    return { kind: 'reject' }
+  }
+
+  private async runSyntheticExternalTurn(input: {
+    readonly agent: Agent
+    readonly turn: number
+    readonly firstStep: number
+    readonly harness: ExternalHarnessId
+    readonly provider: HarnessProvider
+    readonly cwd: string
+    readonly state: FederatedSessionState
+    readonly binding: HarnessBinding | undefined
+    readonly permission: HarnessPermission
+    readonly customSystemPrompt: string | undefined
+    readonly federatedMcp: ReturnType<typeof federatedMcpLaunch>
+    readonly sharedToolsSignature: string
+    readonly sharedToolNames: ReadonlySet<string>
+    readonly handoffDirectory: string
+    readonly emitFrame: (frame: AssistantStreamFrame) => void
+    readonly nextRevision: () => number
+    readonly parentSignal: AbortSignal
+    readonly options: SyntheticPromptOptions
+  }): Promise<{ readonly binding: HarnessBinding; readonly result: SyntheticTurnResult }> {
+    const {
+      agent,
+      turn,
+      firstStep,
+      harness,
+      provider,
+      cwd,
+      state,
+      binding,
+      permission,
+      customSystemPrompt,
+      federatedMcp,
+      sharedToolsSignature,
+      sharedToolNames,
+      handoffDirectory,
+      emitFrame,
+      nextRevision,
+      parentSignal,
+      options,
+    } = input
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_SYNTHETIC_TIMEOUT_MS
+    const timeoutController = new AbortController()
+    const timer = setTimeout(
+      () => timeoutController.abort(new Error(`Synthetic turn timed out after ${timeoutMs}ms`)),
+      timeoutMs,
+    )
+    timer.unref?.()
+    const signals: AbortSignal[] = [parentSignal, timeoutController.signal]
+    if (options.signal && options.signal !== parentSignal) signals.push(options.signal)
+    const signal = AbortSignal.any(signals)
+
+    const effectivePermission: HarnessPermission = options.toolPolicy?.kind === 'none'
+      ? { sandbox: 'read-only', approval: 'ask', network: false, autoApprove: false }
+      : options.toolPolicy?.kind === 'allowlist'
+        ? { ...permission, sandbox: 'read-only', autoApprove: false }
+        : permission
+
+    const promptText = options.prompt + syntheticToolPolicyGuardrail(options.toolPolicy)
+    const sessionKey = String(agent.session.id)
+    const sharedEvents = new SharedToolEventMapper(
+      harness,
+      sharedToolNames,
+      new SharedToolReceipts(handoffDirectory, sessionKey, turn),
+      sessionKey,
+    )
+
+    const presentation = options.presentation
+    const fallbackModel = state.selected.model ?? `${harness}:native`
+
+    let dshProjector: DshTurnProjector | undefined
+    let toolCardProjector: SyntheticToolProjector | undefined
+    if (presentation.mode === 'tool-card') {
+      dshProjector = new DshTurnProjector(agent.session, turn, firstStep, harness, fallbackModel, {
+        ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
+        workspaceCwd: cwd,
+        emitFrame,
+        nextRevision,
+        toolOnlyFinish: true,
+      })
+      toolCardProjector = new SyntheticToolProjector(dshProjector, presentation)
+      toolCardProjector.begin()
+    } else if (presentation.mode === 'visible') {
+      dshProjector = new DshTurnProjector(agent.session, turn, firstStep, harness, fallbackModel, {
+        ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
+        workspaceCwd: cwd,
+        emitFrame,
+        nextRevision,
+        toolOnlyFinish: true,
+      })
+      dshProjector.startStallTimer()
+      dshProjector.begin([])
+    }
+
+    const baseInteraction = this.interaction(
+      agent,
+      harness,
+      id => dshProjector?.callIdFor(id),
+    )
+    const syntheticInteraction: HarnessInteractionBridge = {
+      approve: async (req) => {
+        if (!isSyntheticToolAllowed(options.toolPolicy, req.toolName)) return false
+        if (presentation.mode === 'silent') return false
+        return baseInteraction.approve(req)
+      },
+      ask: async (req) => {
+        if (presentation.mode === 'silent') return { selected: [] }
+        return baseInteraction.ask(req)
+      },
+    }
+
+    let streamedText = ''
+    let finalText = ''
+    let reportedModel: string | undefined = state.selected.model
+    let reportedUsage: TokenUsage | undefined
+    const calledTools: string[] = []
+
+    try {
+      const outcome = await this.runProfileTurn(provider, {
+        agent,
+        dshSessionId: agent.session.id,
+        cwd,
+        mode: state.selected.mode,
+        permission: effectivePermission,
+        ...(customSystemPrompt === undefined ? {} : { customSystemPrompt }),
+        ...(federatedMcp === undefined ? {} : { federatedMcp }),
+        sharedToolsSignature,
+        ...(state.selected.model === undefined ? {} : { model: state.selected.model }),
+        ...(state.selected.effort === undefined ? {} : { effort: state.selected.effort }),
+        ...(binding === undefined ? {} : { binding }),
+        prompt: promptText,
+        images: [],
+        currentMessages: [],
+        signal,
+        interaction: syntheticInteraction,
+        sharedToolResults: {
+          receipts: new SharedToolReceipts(handoffDirectory, sessionKey, turn),
+          names: sharedToolNames,
+        },
+        emit: event => {
+          options.onEvent?.(event)
+          if (event.type === 'tool-started') {
+            calledTools.push(event.name)
+          } else if (event.type === 'assistant-delta' && event.channel !== 'reasoning') {
+            streamedText += event.text
+          } else if (event.type === 'assistant') {
+            const chunk = event.content
+              .flatMap(block => block.type === 'text' ? [block.text] : [])
+              .join('')
+            if (chunk.trim() !== '') {
+              finalText = chunk
+              streamedText = ''
+            }
+            if (event.model !== undefined) reportedModel = event.model
+            if (event.usage !== undefined) reportedUsage = event.usage
+          }
+          if (toolCardProjector !== undefined) {
+            toolCardProjector.accept(event)
+          } else if (dshProjector !== undefined) {
+            for (const projected of sharedEvents.accept(event)) {
+              dshProjector.accept(projected)
+            }
+          }
+        },
+        steering: () => {},
+      })
+      signal.throwIfAborted()
+      if (outcome.status === 'interrupted') {
+        throw createLlmError(
+          `federated-harness: ${provider.info.name} interrupted the synthetic turn`,
+          'FEDERATED_HARNESS_INTERRUPTED',
+        )
+      }
+      if (toolCardProjector !== undefined) {
+        const summary = toolCardProjector.finish()
+        return {
+          binding: outcome.binding,
+          result: {
+            text: summary.text,
+            harness,
+            ...(summary.model === undefined ? (reportedModel === undefined ? {} : { model: reportedModel }) : { model: summary.model }),
+            stepsConsumed: toolCardProjector.stepsConsumed(),
+            calledTools: summary.calledTools,
+            skipped: summary.skipped,
+            ...(summary.usage === undefined ? (reportedUsage === undefined ? {} : { usage: reportedUsage }) : { usage: summary.usage }),
+          },
+        }
+      }
+      if (dshProjector !== undefined) {
+        dshProjector.finish()
+        return {
+          binding: outcome.binding,
+          result: {
+            text: finalText || streamedText,
+            harness,
+            ...(reportedModel === undefined ? {} : { model: reportedModel }),
+            stepsConsumed: dshProjector.stepsConsumed(),
+            calledTools,
+            ...(reportedUsage === undefined ? {} : { usage: reportedUsage }),
+          },
+        }
+      }
+      return {
+        binding: outcome.binding,
+        result: {
+          text: finalText || streamedText,
+          harness,
+          ...(reportedModel === undefined ? {} : { model: reportedModel }),
+          stepsConsumed: 0,
+          calledTools,
+          ...(reportedUsage === undefined ? {} : { usage: reportedUsage }),
+        },
+      }
+    } catch (error: unknown) {
+      let consumed = 0
+      if (toolCardProjector !== undefined) {
+        try {
+          toolCardProjector.fail(error)
+        } finally {
+          consumed = toolCardProjector.stepsConsumed()
+        }
+      } else if (dshProjector !== undefined) {
+        try {
+          dshProjector.fail(error)
+        } finally {
+          consumed = dshProjector.stepsConsumed()
+        }
+      }
+      if (error instanceof Error && consumed > 0) {
+        (error as Error & { stepsConsumed?: number }).stepsConsumed = consumed
+      }
+      throw error
+    } finally {
+      clearTimeout(timer)
+      dshProjector?.stopStallTimer()
+    }
   }
 
   /** Deployment handoff mode folded with the settings document's override. */

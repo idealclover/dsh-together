@@ -81,7 +81,7 @@ const MAX_CONTEXT_SNIPPET_CHARS = 260
 const AUTO_MODEL_CACHE_TTL_MS = 60_000
 
 /** Synthetic internal tools whose cards already carry bespoke localized titles. */
-const SKIPPED_TOOLS = new Set(['federated_handoff'])
+const SKIPPED_TOOLS = new Set(['federated_handoff', 'intelligent_ui_summarize'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

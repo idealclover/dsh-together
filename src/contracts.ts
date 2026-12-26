@@ -21,6 +21,12 @@ declare module '@deepseek-ai/dsh-llm' {
       readonly continuation?: HarnessContinuationId
       readonly nativeId?: string
     } & ContextFormed
+    'federated-synthetic': {
+      readonly kind: 'federated-synthetic'
+      readonly phase: 'prompt' | 'suffix' | 'after-turn'
+      readonly requestId?: string
+      readonly hookId?: string
+    } & ContextFormed
   }
 }
 

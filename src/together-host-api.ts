@@ -36,8 +36,15 @@ import type { NativeQuota } from './native-quota.ts'
 import type { NativeQuotaStore } from './native-quota-store.ts'
 import { projectNotesFile } from './notes-paths.ts'
 import { readRemoteBridgeSettings } from './remote-bridge.ts'
+import { createTogetherResponsesApi } from './responses-api.ts'
 import type { SharedBundleRegistration } from './plugin-bundles.ts'
 import type { FederatedHarnessRuntime } from './runtime.ts'
+import type {
+  SyntheticPromptOptions,
+  SyntheticTurnResult,
+  TogetherResponsesApi,
+  TurnPromptHook,
+} from './synthetic-prompts.ts'
 import { harnessAvailable, modelAvailable } from './selection-availability.ts'
 import { selectMemberModel } from './team-official.ts'
 
@@ -151,6 +158,12 @@ export interface TogetherHostApi {
   getCacheTtlSnapshot?(): readonly CacheTtlEntry[]
   /** Explicitly declare a plugin's owned DSH tools and prompt sections for unified sharing UI. */
   registerSharedBundle?(bundle: SharedBundleRegistration): () => void
+  /** Send a hidden system-authored user prompt into an active DSH session (`visible`, `silent`, or `tool-card`). */
+  sendHiddenPrompt?(agent: Agent, options: SyntheticPromptOptions): Promise<SyntheticTurnResult>
+  /** Register per-turn prompt hooks (`appendUserSuffix` before model send, `afterTurn` same-turn continuation). */
+  registerTurnHook?(hook: TurnPromptHook): () => void
+  /** Treat any `(harness, model)` pair as a stateless or warm multi-turn LLM provider. */
+  readonly responses?: TogetherResponsesApi
 }
 
 export interface CreateTogetherHostApiDeps {
@@ -279,6 +292,9 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
     openPersistentRouterSession: (cwd: string, config: PersistentRouterSessionConfig, signal?: AbortSignal) =>
       openPersistentRouterSession(ctx, runtime, cwd, config, signal, usageObserver),
     registerSharedBundle: (bundle: SharedBundleRegistration) => runtime.registerSharedBundle(bundle),
+    sendHiddenPrompt: (agent: Agent, options: SyntheticPromptOptions) => runtime.sendHiddenPrompt(agent, options),
+    registerTurnHook: (hook: TurnPromptHook) => runtime.registerTurnHook(hook),
+    responses: createTogetherResponsesApi(ctx, runtime, dataRoot, usageObserver),
     ...(costControl ? {
       getCostControl: () => costControl.getSnapshot(),
       evaluateRouteCost: (query: { readonly harness: HarnessId; readonly provider?: string; readonly model?: string }) =>

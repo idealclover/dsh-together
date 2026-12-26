@@ -351,6 +351,26 @@ export class DshTurnProjector {
   }
 
   /**
+   * Immediately open a live `preparing` tool-call placeholder for a synthetic
+   * host-driven tool card (e.g. handoff summarization or `afterTurn` hooks)
+   * before the model produces its first text delta. Subsequent `toolArgsDelta`
+   * chunks with the same `id` append into this same live block.
+   * @param id - native call id for the synthetic card.
+   * @param name - DSH wire tool name for the synthetic card.
+   * @param at - event timestamp in ms.
+   */
+  beginToolPreparation(id: string, name: string, at = Date.now()): void {
+    if (this.tools.size > 0) return
+    this.emitLiveChunk(() => ({
+      type: 'tool-call-delta',
+      index: this.liveBlockIndex(`tool:${id}`),
+      id: this.callIdFor(id),
+      name,
+      argumentsDelta: '',
+    }), at)
+  }
+
+  /**
    * Publish one streamed fragment of a native call's arguments as a transient
    * live chunk. The fragments join the same frame group as the message's
    * text, in the block order the settled message will carry.

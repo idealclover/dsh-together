@@ -58,10 +58,15 @@ describe('handoff summarize projector', () => {
       prompt: 'Summarize for Claude Code.',
     })
     card.begin()
+    expect(frames).toMatchObject([
+      { type: 'start', turn: 3, step: 0 },
+      { type: 'chunk', chunk: { type: 'tool-call-delta', name: HANDOFF_TOOL_NAME, argumentsDelta: '' } },
+    ])
     card.accept({ type: 'assistant-delta', id: 'i1', text: 'GOAL: ' })
     card.accept({ type: 'assistant-delta', id: 'i1', text: 'ship the login.' })
     expect(frames).toMatchObject([
       { type: 'start', turn: 3, step: 0 },
+      { type: 'chunk', chunk: { type: 'tool-call-delta', name: HANDOFF_TOOL_NAME, argumentsDelta: '' } },
       { type: 'chunk', chunk: { type: 'tool-call-delta', name: HANDOFF_TOOL_NAME, argumentsDelta: 'GOAL: ' } },
       { type: 'chunk', chunk: { type: 'tool-call-delta', name: HANDOFF_TOOL_NAME, argumentsDelta: 'ship the login.' } },
     ])
