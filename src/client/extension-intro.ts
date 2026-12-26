@@ -280,6 +280,46 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
         },
       ],
     },
+    'dsh-rewind': {
+      tagline: '一键回溯并重编辑任意已发消息或待处理插话，保留侧边栏排序、置顶与版本快照',
+      summary: '为 DeepSeek Harness 与 Harness Together 提供无损消息回溯与重编辑体验：点击任意已发用户消息即可回填至输入框修改重发（完整保留图片与文件附件），旧分支自动存入独立影子仓储并支持随时切回。',
+      badges: ['任意消息回溯编辑', '待处理插话原位修改', '保持侧边栏排序与置顶', '影子仓储版本切换'],
+      blocks: [
+        { kind: 'heading', text: '核心特性' },
+        {
+          kind: 'highlights',
+          items: [
+            {
+              title: '任意已发消息一键回溯重编辑',
+              description: '在每条已发用户消息操作栏增加回溯入口，一键将文字、图片与文档附件回填至底部输入框重编辑，确认重发时自动保持当前 Harness、模型与权限选择。',
+            },
+            {
+              title: '待处理插话原位编辑与撤回',
+              description: 'Agent 运行中或空闲时均可直接编辑、撤回或立即发送待处理插话（Pending Steering）；外部 Harness 接管回合时自动进入只读保护。',
+            },
+            {
+              title: '保持侧边栏排序位与置顶状态',
+              description: '回溯生成新分支后自动接替原会话在侧边栏中的排序位（兼容默认与手动排序）及置顶状态，旧分支移入影子仓储，不污染归档列表。',
+            },
+            {
+              title: '影子仓储与版本翻页器',
+              description: '自动保存回溯前的完整会话快照；原生 DSH 会话支持通过 `< 1/N >` 翻页器或设置页「历史版本家族」随时恢复历史分支。',
+            },
+          ],
+        },
+        { kind: 'heading', text: '常用设置项' },
+        {
+          kind: 'table',
+          headers: ['设置项', '说明'],
+          rows: [
+            ['`回溯前确认`', '点击回溯按钮后弹出轻确认条，防止长对话中误触。'],
+            ['`编辑态上下文显示`', '控制重编辑时后续轮次的展示方式（隐藏后续 / 无痕隐藏 / 全部保留）。'],
+            ['`全局回溯快捷键`', '自定义快捷键快速回溯最近一条用户消息。'],
+            ['`历史版本仓储`', '查看并恢复影子仓储中的历史版本家族，支持全局或按工作区隔离存储。'],
+          ],
+        },
+      ],
+    },
   },
   en: {
     'dsh-orbit': {
@@ -534,6 +574,46 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
           tone: 'tip',
           title: 'Inline configuration & clean host fallback',
           text: 'Once `@harness-together/style-plus` is enabled, open **Extensions → Style Plus → Settings** to preview every visual option live. Colours and typography can follow the host independently at any time.',
+        },
+      ],
+    },
+    'dsh-rewind': {
+      tagline: 'Recall and re-edit any sent message or pending steering turn without losing sidebar order, pins, or history',
+      summary: 'Adds lossless message recall and re-editing to DeepSeek Harness and Harness Together: click rewind on any sent user message to load its text and attachments back into the composer, resend on the same Harness/model, and archive prior branches cleanly in a shadow vault.',
+      badges: ['Message Rewind & Edit', 'Pending Steering Edit', 'Preserves Sidebar Order & Pins', 'Shadow Vault History'],
+      blocks: [
+        { kind: 'heading', text: 'Key capabilities' },
+        {
+          kind: 'highlights',
+          items: [
+            {
+              title: 'One-click rewind for any sent message',
+              description: 'Adds a rewind action to every sent user message, restoring its text, images, and file attachments to the composer while keeping the active Harness, model, and permission mode.',
+            },
+            {
+              title: 'In-place pending steering edit & recall',
+              description: 'Edit, remove, or send queued steering turns while idle or running, with automatic read-only protection when an external Harness has already accepted the turn.',
+            },
+            {
+              title: 'Preserves sidebar order and pinned state',
+              description: 'Places the rewound branch in the exact slot of the original thread (supporting both updated and manual sorting) and migrates pins without cluttering the archive list.',
+            },
+            {
+              title: 'Shadow vault & version pager',
+              description: 'Saves complete pre-rewind snapshots in an isolated vault; native DSH threads include a `< 1/N >` version pager and history family viewer in settings.',
+            },
+          ],
+        },
+        { kind: 'heading', text: 'Key settings' },
+        {
+          kind: 'table',
+          headers: ['Setting', 'Description'],
+          rows: [
+            ['`Confirm before rewind`', 'Shows a lightweight confirmation capsule before entering edit mode.'],
+            ['`Editing context view`', 'Choose whether later turns stay hidden, dimmed, or fully visible while re-editing.'],
+            ['`Global rewind shortcut`', 'Record a keyboard shortcut to quickly rewind the latest user message.'],
+            ['`Version vault`', 'Inspect and restore saved snapshots globally or per workspace.'],
+          ],
         },
       ],
     },

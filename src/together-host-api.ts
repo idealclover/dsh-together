@@ -35,6 +35,7 @@ import {
 import type { NativeQuota } from './native-quota.ts'
 import type { NativeQuotaStore } from './native-quota-store.ts'
 import { projectNotesFile } from './notes-paths.ts'
+import { PLUGIN_VERSION } from './plugin-update-contract.ts'
 import { readRemoteBridgeSettings } from './remote-bridge.ts'
 import { createTogetherResponsesApi } from './responses-api.ts'
 import type { SharedBundleRegistration } from './plugin-bundles.ts'
@@ -101,9 +102,25 @@ export interface TogetherSessionSelection {
   readonly mode?: string
 }
 
+/** Stable capability tags exposed by this Together Host release for companion extensions. */
+export const TOGETHER_HOST_CAPABILITIES = [
+  'turn-hooks',
+  'visible-marker-tool',
+  'shared-bundles',
+  'cost-control',
+  'persistent-router',
+  'responses-api',
+] as const
+
+export type TogetherHostCapability = typeof TOGETHER_HOST_CAPABILITIES[number]
+
 /** Host capability facade provided by `dsh-harness-together` to companion extensions. */
 export interface TogetherHostApi {
   readonly apiVersion: 1
+  /** Running `dsh-harness-together` plugin version for companion extension compatibility checks. */
+  readonly pluginVersion: string
+  /** Fine-grained host capabilities provided by this Together release. */
+  readonly capabilities: readonly TogetherHostCapability[]
   /** @param agent Exact Agent instance. @returns Whether Together owns its current tool admission or dispatch. */
   isExternalToolTurn(agent: Agent): boolean
   /** Shared Together state root (e.g. `~/.dsh/federated-harness`). */
@@ -208,6 +225,8 @@ export function createTogetherHostApi(deps: CreateTogetherHostApiDeps): Together
 
   return Object.freeze({
     apiVersion: 1 as const,
+    pluginVersion: PLUGIN_VERSION,
+    capabilities: TOGETHER_HOST_CAPABILITIES,
     isExternalToolTurn: (agent: Agent) => runtime.isExternalToolTurn(agent),
     dataRoot,
     projectNotesFile: (cwd: string) => projectNotesFile(dataRoot, cwd),

@@ -2076,9 +2076,12 @@ export class FederatedHarnessRuntime extends Service {
     }
     const permission = this.permission(payload.agent.session)
     // Older versions dropped lastRunHarness before the first native request,
-    // even when that request overflowed. Only visible assistant output can
-    // establish that a native turn has actually superseded the external leg.
-    if (harness === 'dsh' && state.lastRunHarness === undefined) {
+    // and seeded forks (e.g. Message Rewind) start with an empty sidecar.
+    // Only visible assistant output establishes which harness actually served
+    // the latest turn — recover it for both native and external targets so
+    // same-harness rewinds never misattribute the route to DSH or trigger a
+    // bogus DSH summarization turn.
+    if (state.lastRunHarness === undefined) {
       const lastAssistant = payload.agent.session.deriveMessages().findLast(message => message.role === 'assistant')
       if (lastAssistant?.role === 'assistant') {
         const source = lastAssistant.source.provider
@@ -4102,6 +4105,9 @@ export class FederatedHarnessRuntime extends Service {
         fellBackFrom = 'summary'
         fallbackReason = attempt.reason
       }
+    } else if (strategy === 'summary' && input.state.lastRunHarness === input.target) {
+      fellBackFrom = 'summary'
+      fallbackReason = 'same-harness branch starts a fresh native session with the deterministic digest'
     } else if (strategy === 'summary') {
       fellBackFrom = 'summary'
       fallbackReason = 'the source harness has no available native session for summarization'

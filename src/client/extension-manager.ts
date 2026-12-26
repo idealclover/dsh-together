@@ -18,9 +18,29 @@ import {
   type ReleaseAgeExemptResponse,
   type ReleaseAgeFailureInfo,
 } from '../plugin-update-contract.ts'
+import {
+  CURATED_EXTENSIONS,
+  EXTENSION_COMPAT_MANIFEST,
+  formatExtensionCompatRange,
+  isExtensionVersionAboveRange,
+  isExtensionVersionBelowMin,
+  isExtensionVersionCompatible,
+  selectCompatibleExtensionCandidate,
+  type ExtensionCompatRule,
+} from '../extension-compat.ts'
 import type { ExtensionSettingsSource, TogetherExtensionSettingsOwnerProps } from './extension-settings-contract.ts'
 
-export const extensions = ['dsh-orbit', 'dsh-side-chat', 'dsh-smart-titles', 'dsh-goal-plus', 'dsh-intelligent-ui', 'dsh-style-plus'] as const
+export {
+  EXTENSION_COMPAT_MANIFEST,
+  formatExtensionCompatRange,
+  isExtensionVersionAboveRange,
+  isExtensionVersionBelowMin,
+  isExtensionVersionCompatible,
+  selectCompatibleExtensionCandidate,
+  type ExtensionCompatRule,
+}
+
+export const extensions = CURATED_EXTENSIONS
 export type Extension = typeof extensions[number]
 type Reply<T> = Promise<{ ok: true; value: T } | { ok: false; error: { message: string } }>
 const published = {
@@ -30,6 +50,7 @@ const published = {
   'dsh-goal-plus': '@harness-together/goal-plus',
   'dsh-intelligent-ui': '@harness-together/intelligent-ui',
   'dsh-style-plus': '@harness-together/style-plus',
+  'dsh-rewind': '@harness-together/rewind',
 } as const
 
 /** Return the published npm package name for a curated Harness Together extension. */
@@ -149,22 +170,124 @@ export function findExtension(bundles: readonly Bundle[], name: Extension) {
   return bundles.find(item => item.name === published[name]) ?? bundles.find(item => item.name === name && !item.update && /^(link:|file:|\/|[A-Za-z]:[\\/])/u.test(item.source ?? ''))
 }
 
-export type Plan = { name: Extension; packageName: string; version: string } & (
+export type Plan = { name: Extension; packageName: string; version: string; newerRequiresTogetherUpdate?: string } & (
   { kind: 'install'; spec: string; registry?: string; description?: string } |
   { kind: 'update'; registry: string | null; installed: string; source: string | undefined })
 
-/** Inspect the scoped package and pin the version shown to the user. */
+export interface InstalledRegistryExtensionInfo {
+  readonly name: Extension
+  readonly packageName: string
+  readonly version?: string
+  readonly source?: string
+  readonly minVersion: string
+  readonly outdated: boolean
+}
+
+/** Return curated extensions installed from npm registry (skipping local link/path dev installs). */
+export function findInstalledRegistryExtensions(bundles: readonly Bundle[]): InstalledRegistryExtensionInfo[] {
+  const result: InstalledRegistryExtensionInfo[] = []
+  for (const name of extensions) {
+    const bundle = findExtension(bundles, name)
+    if (!bundle || bundle.name !== published[name] || bundle.update !== 'registry' || bundle.readOnlyReason) continue
+    result.push({
+      name,
+      packageName: bundle.name,
+      ...(bundle.version ? { version: bundle.version } : {}),
+      ...(bundle.source ? { source: bundle.source } : {}),
+      minVersion: EXTENSION_COMPAT_MANIFEST[name].minVersion,
+      outdated: isExtensionVersionBelowMin(name, bundle.version),
+    })
+  }
+  return result
+}
+
+/** Return installed registry companion extensions whose version is older than Together's `minVersion`. */
+export function findOutdatedInstalledExtensions(bundles: readonly Bundle[]): InstalledRegistryExtensionInfo[] {
+  return findInstalledRegistryExtensions(bundles).filter(item => item.outdated)
+}
+
+async function listRegistryVersionsWithFallback(
+  manager: Manager,
+  packageName: string,
+  preferredRegistry?: string | null,
+): Promise<Extract<VersionList, { status: 'listed' }> | undefined> {
+  if (!manager.listVersions) return undefined
+  const attempts: Array<string | null | undefined> = []
+  if (preferredRegistry !== undefined) {
+    attempts.push(preferredRegistry)
+  } else {
+    attempts.push(npmRegistry)
+  }
+  if (!attempts.includes(npmMirror)) attempts.push(npmMirror)
+  if (!attempts.includes(undefined)) attempts.push(undefined)
+
+  for (const reg of attempts) {
+    try {
+      const opts = reg === undefined ? {} : { registry: reg }
+      const list = await unwrap(manager.listVersions(packageName, opts))
+      if (list.status === 'listed') return list
+    } catch {
+      // Try next registry fallback.
+    }
+  }
+  return undefined
+}
+
+/**
+ * Inspect the scoped package and pin the highest compatible version shown to the user.
+ * For tightly coupled extensions with an exclusive upper bound (`maxExclusiveVersion`),
+ * resolves the highest compatible stable release inside this Together version's contract band
+ * before inspecting it, so an older Together never installs an extension minor that requires
+ * newer Host APIs.
+ */
 export async function inspectPublished(manager: Manager, name: Extension, signal: AbortSignal): Promise<Plan> {
   const packageName = published[name]
   if (!manager.inspect) throw new Error('management-unavailable')
-  const first = await unwrap(manager.inspect(packageName, { registry: npmRegistry }, signal))
+
+  let targetSpec: string = packageName
+  let preferredRegistry: string | undefined
+  let newerRequiresTogetherUpdate: string | undefined
+
+  const compatRule = EXTENSION_COMPAT_MANIFEST[name]
+  if (compatRule.maxExclusiveVersion && manager.listVersions) {
+    const listed = await listRegistryVersionsWithFallback(manager, packageName)
+    if (listed && !signal.aborted) {
+      const { best, blockedNewer } = selectCompatibleExtensionCandidate(name, listed.versions, {
+        enforceUpperBound: true,
+      })
+      if (best) {
+        targetSpec = `${packageName}@${best.version}`
+        const normalizedListedReg = listed.registry?.replace(/\/?$/u, '/')
+        if (normalizedListedReg === npmRegistry || normalizedListedReg === npmMirror) {
+          preferredRegistry = normalizedListedReg
+        }
+      }
+      if (blockedNewer) {
+        newerRequiresTogetherUpdate = blockedNewer.version
+      }
+    }
+  }
+
+  const primaryReg = preferredRegistry ?? npmRegistry
+  const fallbackReg = primaryReg === npmMirror ? npmRegistry : npmMirror
+  const first = await unwrap(manager.inspect(targetSpec, { registry: primaryReg }, signal))
   const info = first.status === 'refused' && first.problem === 'network' && !signal.aborted
-    ? await unwrap(manager.inspect(packageName, { registry: npmMirror }, signal)) : first
+    ? await unwrap(manager.inspect(targetSpec, { registry: fallbackReg }, signal))
+    : first
   const registry = info.registry?.replace(/\/?$/u, '/')
   if (info.status !== 'accepted' || info.kind !== 'registry' || !info.bundle || info.name !== packageName || !info.version || !/^\d+\.\d+\.\d+$/u.test(info.version) || (registry !== npmRegistry && registry !== npmMirror)) {
     throw new Error(info.reason ?? `expected ${packageName}`)
   }
-  return { name, packageName, kind: 'install', spec: `${packageName}@${info.version}`, registry, version: info.version, ...(info.description && { description: info.description }) }
+  return {
+    name,
+    packageName,
+    kind: 'install',
+    spec: `${packageName}@${info.version}`,
+    registry,
+    version: info.version,
+    ...(info.description ? { description: info.description } : {}),
+    ...(newerRequiresTogetherUpdate ? { newerRequiresTogetherUpdate } : {}),
+  }
 }
 
 /** Local directories can contain a legacy or scoped build. */
@@ -178,14 +301,261 @@ export async function inspectLocal(manager: Manager, name: Extension, path: stri
   return { name, packageName: info.name, kind: 'install', spec, version: info.version, ...(info.description && { description: info.description }) }
 }
 
+export type ExtensionUpdateCheck =
+  | { readonly status: 'update'; readonly plan: Extract<Plan, { kind: 'update' }>; readonly blockedNewerVersion?: string }
+  | { readonly status: 'up-to-date'; readonly blockedNewerVersion?: string }
+
+/**
+ * Inspect registry versions for an installed companion extension while respecting
+ * this Together release's compatibility upper bound (`maxExclusiveVersion`).
+ */
+export async function checkUpdateDetailed(
+  manager: Manager,
+  name: Extension,
+  bundle: Bundle,
+  options?: { readonly enforceUpperBound?: boolean; readonly registry?: string | null },
+): Promise<ExtensionUpdateCheck> {
+  if (bundle.name !== published[name] || bundle.update !== 'registry' || !manager.listVersions) throw new Error('not-updatable')
+  const listOpts = options?.registry !== undefined ? { registry: options.registry } : {}
+  const list = await unwrap(manager.listVersions(bundle.name, listOpts))
+  if (list.status === 'refused') throw new Error(list.reason)
+  const installedVersion = list.installed || bundle.version
+  const { best, blockedNewer } = selectCompatibleExtensionCandidate(name, list.versions, {
+    ...(installedVersion ? { installed: installedVersion } : {}),
+    enforceUpperBound: options?.enforceUpperBound !== false,
+  })
+  if (!best) {
+    return {
+      status: 'up-to-date',
+      ...(blockedNewer ? { blockedNewerVersion: blockedNewer.version } : {}),
+    }
+  }
+  return {
+    status: 'update',
+    plan: {
+      name,
+      packageName: bundle.name,
+      kind: 'update',
+      version: best.version,
+      registry: list.registry,
+      installed: list.installed,
+      source: bundle.source,
+      ...(blockedNewer ? { newerRequiresTogetherUpdate: blockedNewer.version } : {}),
+    },
+    ...(blockedNewer ? { blockedNewerVersion: blockedNewer.version } : {}),
+  }
+}
+
 /** Select a stable compatible release only for a registry installation identified by DSH. */
 export async function checkUpdate(manager: Manager, name: Extension, bundle: Bundle): Promise<Plan | undefined> {
-  if (bundle.name !== published[name] || bundle.update !== 'registry' || !manager.listVersions) throw new Error('not-updatable')
-  const list = await unwrap(manager.listVersions(bundle.name, {}))
-  if (list.status === 'refused') throw new Error(list.reason)
-  const next = list.versions.find(v => v.bundle && !v.prerelease && !v.incompatible && v.deprecated === undefined)
-  if (!next) return
-  return { name, packageName: bundle.name, kind: 'update', version: next.version, registry: list.registry, installed: list.installed, source: bundle.source }
+  const checked = await checkUpdateDetailed(manager, name, bundle)
+  return checked.status === 'update' ? checked.plan : undefined
+}
+
+export interface SyncExtensionItemResult {
+  readonly name: Extension
+  readonly packageName: string
+  readonly status: 'updated' | 'restart-required' | 'up-to-date' | 'skipped-local' | 'cancelled' | 'failed'
+  readonly fromVersion?: string
+  readonly toVersion?: string
+  readonly blockedNewerVersion?: string
+  readonly detail?: string
+  readonly releaseAgeFailure?: ReleaseAgeFailureInfo
+}
+
+export interface SyncExtensionProgress {
+  readonly name: Extension
+  readonly index: number
+  readonly total: number
+  readonly phase: 'checking' | 'updating'
+  readonly toVersion?: string
+}
+
+export interface SyncInstalledExtensionsResult {
+  readonly items: readonly SyncExtensionItemResult[]
+  readonly updatedCount: number
+  readonly upToDateCount: number
+  readonly skippedLocalCount: number
+  readonly failedCount: number
+  readonly restartRequired: boolean
+  readonly releaseAgeEntries: readonly ReleaseAgeExemptEntry[]
+}
+
+/**
+ * Synchronize all installed registry-managed companion extensions in one pass.
+ * - Uninstalled extensions are never installed.
+ * - Local `link:` / `file:` dev installs are never modified (`skipped-local`).
+ * - When `enforceUpperBound` is `true` (default, used inside ExtensionsPanel for the
+ *   running Together), tightly coupled extensions stay inside this Together release's
+ *   compatibility band.
+ * - When `enforceUpperBound` is `false` (used right after upgrading Together to a newer
+ *   version inside the self-update modal), installed extensions update to their latest
+ *   stable DSH-compatible release so the user only restarts DSH once.
+ */
+export async function syncInstalledExtensions(
+  load: ExtensionActions['loadExtensions'],
+  options?: {
+    readonly enforceUpperBound?: boolean
+    readonly onlyBelowMin?: boolean
+    readonly onlyNames?: readonly Extension[]
+    readonly registryOverride?: string | null
+    readonly onProgress?: (progress: SyncExtensionProgress) => void
+  },
+): Promise<SyncInstalledExtensionsResult> {
+  if (!load) throw new Error('management-unavailable')
+  const { manager, bundles } = await load()
+  const allowedNames = options?.onlyNames ? new Set(options.onlyNames) : undefined
+  const enforceUpperBound = options?.enforceUpperBound !== false
+  const items: SyncExtensionItemResult[] = []
+
+  const targets: Array<{ name: Extension; bundle: Bundle }> = []
+  for (const name of extensions) {
+    if (allowedNames && !allowedNames.has(name)) continue
+    const bundle = findExtension(bundles, name)
+    if (!bundle) continue
+    if (bundle.name !== published[name] || bundle.update !== 'registry' || bundle.readOnlyReason) {
+      items.push({
+        name,
+        packageName: bundle.name,
+        status: 'skipped-local',
+        ...(bundle.version ? { fromVersion: bundle.version } : {}),
+      })
+      continue
+    }
+    if (options?.onlyBelowMin && !isExtensionVersionBelowMin(name, bundle.version)) {
+      continue
+    }
+    targets.push({ name, bundle })
+  }
+
+  for (let idx = 0; idx < targets.length; idx++) {
+    const { name, bundle } = targets[idx]!
+    options?.onProgress?.({ name, index: idx + 1, total: targets.length, phase: 'checking' })
+    if (!manager.listVersions || !manager.updateBundle) {
+      items.push({
+        name,
+        packageName: bundle.name,
+        status: 'failed',
+        ...(bundle.version ? { fromVersion: bundle.version } : {}),
+        detail: 'management-unavailable',
+      })
+      continue
+    }
+
+    const listed = await listRegistryVersionsWithFallback(
+      manager,
+      bundle.name,
+      options?.registryOverride,
+    )
+    if (!listed) {
+      items.push({
+        name,
+        packageName: bundle.name,
+        status: 'failed',
+        ...(bundle.version ? { fromVersion: bundle.version } : {}),
+        detail: 'list-versions-unavailable',
+      })
+      continue
+    }
+
+    const installed = listed.installed || bundle.version || ''
+    const { best, blockedNewer } = selectCompatibleExtensionCandidate(name, listed.versions, {
+      installed,
+      enforceUpperBound,
+    })
+    if (!best) {
+      items.push({
+        name,
+        packageName: bundle.name,
+        status: 'up-to-date',
+        ...(installed ? { fromVersion: installed } : {}),
+        ...(blockedNewer ? { blockedNewerVersion: blockedNewer.version } : {}),
+      })
+      continue
+    }
+
+    options?.onProgress?.({
+      name,
+      index: idx + 1,
+      total: targets.length,
+      phase: 'updating',
+      toVersion: best.version,
+    })
+
+    const plan: Extract<Plan, { kind: 'update' }> = {
+      name,
+      packageName: bundle.name,
+      kind: 'update',
+      version: best.version,
+      registry: listed.registry,
+      installed: listed.installed,
+      source: bundle.source,
+    }
+    try {
+      const outcome = await applyExtensionDetailed(load, plan, {
+        ...(options?.registryOverride !== undefined ? { registryOverride: options.registryOverride } : {}),
+      })
+      if (outcome.status === 'applied' || outcome.status === 'restart-required') {
+        items.push({
+          name,
+          packageName: bundle.name,
+          status: outcome.status === 'restart-required' ? 'restart-required' : 'updated',
+          ...(installed ? { fromVersion: installed } : {}),
+          toVersion: best.version,
+          ...(blockedNewer ? { blockedNewerVersion: blockedNewer.version } : {}),
+        })
+      } else if (outcome.status === 'cancelled') {
+        items.push({
+          name,
+          packageName: bundle.name,
+          status: 'cancelled',
+          ...(installed ? { fromVersion: installed } : {}),
+          toVersion: best.version,
+        })
+      } else {
+        items.push({
+          name,
+          packageName: bundle.name,
+          status: 'failed',
+          ...(installed ? { fromVersion: installed } : {}),
+          toVersion: best.version,
+          ...(outcome.detail ? { detail: outcome.detail } : {}),
+          ...(outcome.releaseAgeFailure ? { releaseAgeFailure: outcome.releaseAgeFailure } : {}),
+        })
+      }
+    } catch (error) {
+      items.push({
+        name,
+        packageName: bundle.name,
+        status: 'failed',
+        ...(installed ? { fromVersion: installed } : {}),
+        toVersion: best.version,
+        detail: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  const releaseAgeMap = new Map<string, ReleaseAgeExemptEntry>()
+  for (const item of items) {
+    if (item.releaseAgeFailure) {
+      for (const pkg of item.releaseAgeFailure.packages) {
+        releaseAgeMap.set(`${pkg.name}@${pkg.version}`, { name: pkg.name, version: pkg.version })
+      }
+      if (item.releaseAgeFailure.packages.length === 0 && item.toVersion) {
+        releaseAgeMap.set(`${item.packageName}@${item.toVersion}`, { name: item.packageName, version: item.toVersion })
+      }
+    }
+  }
+
+  return {
+    items,
+    updatedCount: items.filter(i => i.status === 'updated' || i.status === 'restart-required').length,
+    upToDateCount: items.filter(i => i.status === 'up-to-date').length,
+    skippedLocalCount: items.filter(i => i.status === 'skipped-local').length,
+    failedCount: items.filter(i => i.status === 'failed' || i.status === 'cancelled').length,
+    restartRequired: items.some(i => i.status === 'restart-required'),
+    releaseAgeEntries: [...releaseAgeMap.values()],
+  }
 }
 
 export interface ExtensionApplyOutcome {
@@ -497,6 +867,8 @@ export interface SelfUpdateDialogData {
   readonly options: readonly SelectableVersionOption[]
   readonly defaultSelection?: VersionChannelKind
   readonly hostManager?: Manager
+  /** Registry-managed curated companion extensions currently installed in this DSH profile. */
+  readonly installedRegistryExtensions?: readonly InstalledRegistryExtensionInfo[]
 }
 
 /**
@@ -686,6 +1058,10 @@ export async function loadSelfUpdateDialogData(params: {
       ? 'unavailable'
       : 'non-registry'
 
+  const installedRegistryExtensions = hostLoaded
+    ? findInstalledRegistryExtensions(hostLoaded.bundles)
+    : undefined
+
   return {
     currentVersion,
     installedVersion,
@@ -699,6 +1075,9 @@ export async function loadSelfUpdateDialogData(params: {
     options,
     ...(defaultSelection ? { defaultSelection } : {}),
     ...(hostManager ? { hostManager } : {}),
+    ...(installedRegistryExtensions && installedRegistryExtensions.length > 0
+      ? { installedRegistryExtensions }
+      : {}),
   }
 }
 

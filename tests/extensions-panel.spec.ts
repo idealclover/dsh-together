@@ -126,6 +126,12 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     await click(overviewButtons('介绍').get('dsh-style-plus')!)
     expect(container.querySelector('[data-extension-intro="dsh-style-plus"] svg[role="img"]')).not.toBeNull()
     expect(container.textContent).toContain('磨砂玻璃')
+
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label="返回扩展列表"]')!)
+    expect(container.textContent).toContain('消息回溯')
+    await click(overviewButtons('介绍').get('dsh-rewind')!)
+    expect(container.querySelector('[data-extension-intro="dsh-rewind"] svg[role="img"]')).not.toBeNull()
+    expect(container.textContent).toContain('影子仓储')
   })
 
   it('localizes the gallery and keeps each simulation interactive when enlarged', async () => {
@@ -313,5 +319,60 @@ describe('ExtensionsPanel curated list and rich-text introductions', () => {
     })
 
     expect(container.textContent).toContain('更新失败，已自动回退到 v0.1.0：TIMEOUT')
+  })
+
+  it('shows outdated compatibility banner and batch-syncs installed outdated registry extensions', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
+    let styleVersion = '0.20.1'
+    const updateBundle = vi.fn(async (_pkg: string, nextVer: string) => {
+      styleVersion = nextVer
+      return { ok: true as const, value: { from: '0.20.1', to: nextVer, result: { application: 'applied' as const } } }
+    })
+    const manager = {
+      listBundles: async () => ({ ok: true as const, value: [] }),
+      listVersions: async () => ({
+        ok: true as const,
+        value: {
+          status: 'listed' as const,
+          registry: 'https://registry.npmjs.org/',
+          installed: styleVersion,
+          versions: [{ version: '0.20.4', bundle: true, prerelease: false }],
+        },
+      }),
+      updateBundle,
+    }
+    const tWithParams = (key: LocaleKey, params?: Record<string, string | number>) =>
+      Object.entries(params ?? {}).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), zh[key] ?? key)
+
+    await act(async () => {
+      root.render(createElement(ExtensionsPanel, {
+        t: tWithParams as never,
+        loadExtensions: async () => ({
+          manager,
+          bundles: [
+            { name: '@harness-together/style-plus', enabled: true, version: styleVersion, source: styleVersion, update: 'registry' as const },
+            { name: 'dsh-side-chat', enabled: true, version: '0.1.0', source: 'link:/dev/side-chat' },
+          ],
+        }),
+      }))
+    })
+    await act(async () => { await Promise.resolve() })
+
+    const banner = container.querySelector('[data-compat-sync-banner="true"]')
+    expect(banner).not.toBeNull()
+    expect(banner?.textContent).toContain('1 个已安装扩展低于当前 Together 推荐版本')
+    expect(container.querySelector('[data-extension-outdated="dsh-style-plus"]')).not.toBeNull()
+    // Local link install is never flagged outdated
+    expect(container.querySelector('[data-extension-outdated="dsh-side-chat"]')).toBeNull()
+
+    const syncBtn = banner?.querySelector<HTMLButtonElement>('button')!
+    await click(syncBtn)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(updateBundle).toHaveBeenCalledWith('@harness-together/style-plus', '0.20.4', expect.objectContaining({ requestId: expect.any(String) }))
+    expect(container.textContent).toContain('已更新 1 个扩展')
   })
 })

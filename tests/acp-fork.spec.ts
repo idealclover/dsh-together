@@ -228,5 +228,55 @@ describe('ACP exact-tail native fork', () => {
       'acp-mid-child',
     )
     expect(midState.bindings.opencode?.nativeSessionId).toBe('acp-fresh-handoff')
+
+    // Verify same-harness rewind does NOT mislabel route.from as 'dsh'
+    const midEnvelope = JSON.parse(await readFile(midReq.handoffPath!, 'utf8')) as {
+      route: { from: string; to: string; mode: string }
+      handoff: { mode: string; fallbackReason?: string }
+      briefSource: string
+    }
+    expect(midEnvelope.route.from).toBe('opencode')
+    expect(midEnvelope.route.to).toBe('opencode')
+    expect(midEnvelope.briefSource).toBe('deterministic')
+
+    // 3. Seeded fork (as created by Message Rewind: no parentSession header, copied transcript)
+    const seededChild = ctx.sessions.create(SessionId('acp-seeded-rewind'), { meta: { cwd: root, delegationDepth: 0 } })
+    seededChild.append('turn/start', { turn: 1 })
+    seededChild.append('user/message', user('turn 1'), { surfaceOp: 'append' })
+    seededChild.append('step/start', { turn: 1, step: 1 })
+    seededChild.append('assistant/message', acpAnswer(1, 'answer 1'), { surfaceOp: 'append' })
+    seededChild.append('step/end', { turn: 1, step: 1 })
+    seededChild.append('turn/end', { turn: 1, reason: { kind: 'blocked' } })
+
+    const seededDir = join(root, '.handoff', 'acp-seeded-rewind')
+    await mkdir(seededDir, { recursive: true })
+    await writeFile(join(seededDir, 'state.v1.json'), JSON.stringify({
+      schema: 'dsh.federated.state.v1',
+      dshSessionId: 'acp-seeded-rewind',
+      selected: { harness: 'opencode', mode: 'default', model: 'opencode-model' },
+      bindings: {},
+      handoffRequired: false,
+      updatedAt: '2026-12-23T00:00:00.000Z',
+    }))
+
+    const seededAgent = makeAgent(seededChild)
+    seededChild.append('turn/start', { turn: 2 })
+    const seededMsg = user('edited turn 2')
+    seededChild.append('user/message', seededMsg, { surfaceOp: 'append' })
+    await testPreStep(ctx, ctx, 'agent/pre-step', {
+      agent: seededAgent, messages: [seededMsg], turn: 2, step: 1, signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter', messages: [seededMsg] }))
+
+    const seededReq = runTurn.mock.calls[2]![0] as HarnessTurnRequest
+    expect(seededReq.handoffPath).toBeDefined()
+    const seededEnvelope = JSON.parse(await readFile(seededReq.handoffPath!, 'utf8')) as {
+      route: { from: string; to: string; mode: string }
+      handoff: { mode: string; fallbackReason?: string }
+      briefSource: string
+    }
+    expect(seededEnvelope.route.from).toBe('opencode')
+    expect(seededEnvelope.route.to).toBe('opencode')
+    expect(seededEnvelope.briefSource).toBe('deterministic')
+    expect(seededEnvelope.handoff.fallbackReason ?? '').not.toContain('no DSH summary model')
   })
 })

@@ -7,9 +7,12 @@ import {
   applySelfUpdate,
   checkSelfUpdate,
   checkUpdate,
+  checkUpdateDetailed,
   exemptReleaseAgeBlockers,
   extensions,
   findExtension,
+  findInstalledRegistryExtensions,
+  findOutdatedInstalledExtensions,
   inspectLocal,
   inspectPublished,
   listExtensions,
@@ -20,6 +23,8 @@ import {
   recordRunningVersion,
   recoverSelfBundle,
   rememberPreviousVersion,
+  selectCompatibleExtensionCandidate,
+  syncInstalledExtensions,
 } from '../src/client/extension-manager.ts'
 import { DESKTOP_RUNTIME_PATH_HEADER } from '../src/invocations.ts'
 import { PLUGIN_RELEASE_AGE_EXEMPT_ROUTE } from '../src/plugin-update-contract.ts'
@@ -602,4 +607,125 @@ it('sends authenticated POST to exempt release-age blockers and decodes response
       skipped: [],
     },
   })
+})
+
+it('includes dsh-rewind in curated extensions and pins compatible minor ranges for tightly coupled extensions', async () => {
+  expect(extensions).toContain('dsh-rewind')
+  expect(publishedPackageName('dsh-rewind')).toBe('@harness-together/rewind')
+
+  // Tightly coupled dsh-intelligent-ui is bounded to <0.17.0 in this Together release.
+  const versions = [
+    { version: '0.17.0', bundle: true, prerelease: false },
+    { version: '0.16.2', bundle: true, prerelease: false },
+    { version: '0.16.0', bundle: true, prerelease: false },
+  ]
+  const bounded = selectCompatibleExtensionCandidate('dsh-intelligent-ui', versions, {
+    installed: '0.16.0',
+    enforceUpperBound: true,
+  })
+  expect(bounded.best?.version).toBe('0.16.2')
+  expect(bounded.blockedNewer?.version).toBe('0.17.0')
+
+  const unbounded = selectCompatibleExtensionCandidate('dsh-intelligent-ui', versions, {
+    installed: '0.16.0',
+    enforceUpperBound: false,
+  })
+  expect(unbounded.best?.version).toBe('0.17.0')
+  expect(unbounded.blockedNewer).toBeUndefined()
+
+  // inspectPublished pins to exact compatible version and reports newerRequiresTogetherUpdate
+  const listVersions = vi.fn(async () => ok({
+    status: 'listed' as const,
+    registry: OFFICIAL_NPM_REGISTRY,
+    installed: '',
+    versions,
+  }))
+  const inspect = vi.fn(async (spec: string) => ok({
+    status: 'accepted' as const,
+    name: '@harness-together/intelligent-ui',
+    version: spec.split('@')[2] ?? '0.16.2',
+    kind: 'registry' as const,
+    registry: OFFICIAL_NPM_REGISTRY,
+    bundle: true,
+  }))
+  const plan = await inspectPublished({ listBundles, listVersions, inspect }, 'dsh-intelligent-ui', new AbortController().signal)
+  expect(inspect).toHaveBeenCalledWith('@harness-together/intelligent-ui@0.16.2', { registry: OFFICIAL_NPM_REGISTRY }, expect.any(AbortSignal))
+  expect(plan).toMatchObject({
+    kind: 'install',
+    version: '0.16.2',
+    spec: '@harness-together/intelligent-ui@0.16.2',
+    newerRequiresTogetherUpdate: '0.17.0',
+  })
+
+  // checkUpdateDetailed respects upper bound and surfaces blockedNewerVersion when already at latest compatible patch
+  const installedUi = {
+    name: '@harness-together/intelligent-ui',
+    enabled: true,
+    version: '0.16.2',
+    source: '0.16.2',
+    update: 'registry' as const,
+  }
+  const checkRes = await checkUpdateDetailed(
+    {
+      listBundles,
+      listVersions: async () => ok({ status: 'listed' as const, registry: OFFICIAL_NPM_REGISTRY, installed: '0.16.2', versions }),
+    },
+    'dsh-intelligent-ui',
+    installedUi,
+  )
+  expect(checkRes).toEqual({ status: 'up-to-date', blockedNewerVersion: '0.17.0' })
+})
+
+it('syncs only installed registry-managed companion extensions and skips local links and uninstalled items', async () => {
+  const bundles = [
+    { name: '@harness-together/style-plus', enabled: true, version: '0.20.2', source: '0.20.2', update: 'registry' as const },
+    { name: '@harness-together/intelligent-ui', enabled: true, version: '0.15.1', source: '0.15.1', update: 'registry' as const },
+    { name: 'dsh-side-chat', enabled: true, version: '0.1.0', source: 'link:/dev/side-chat' },
+  ]
+  expect(findInstalledRegistryExtensions(bundles).map(item => item.name)).toEqual(['dsh-intelligent-ui', 'dsh-style-plus'])
+  expect(findOutdatedInstalledExtensions(bundles).map(item => item.name)).toEqual(['dsh-intelligent-ui', 'dsh-style-plus'])
+
+  const updateBundle = vi.fn(async (_pkg: string, version: string) => ok({
+    from: '0.0.0',
+    to: version,
+    result: { application: 'restart-required' as const },
+  }))
+  const listVersions = vi.fn(async (pkg: string) => {
+    if (pkg === '@harness-together/style-plus') {
+      return ok({
+        status: 'listed' as const,
+        registry: OFFICIAL_NPM_REGISTRY,
+        installed: '0.20.2',
+        versions: [{ version: '0.20.4', bundle: true, prerelease: false }],
+      })
+    }
+    return ok({
+      status: 'listed' as const,
+      registry: OFFICIAL_NPM_REGISTRY,
+      installed: '0.15.1',
+      versions: [
+        { version: '0.17.0', bundle: true, prerelease: false },
+        { version: '0.16.0', bundle: true, prerelease: false },
+      ],
+    })
+  })
+  const load = async () => ({ manager: { listBundles, listVersions, updateBundle }, bundles })
+
+  const bounded = await syncInstalledExtensions(load, { enforceUpperBound: true })
+  expect(bounded.updatedCount).toBe(2)
+  expect(bounded.skippedLocalCount).toBe(1)
+  expect(bounded.failedCount).toBe(0)
+  expect(bounded.restartRequired).toBe(true)
+  expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
+    ['@harness-together/intelligent-ui', '0.16.0'],
+    ['@harness-together/style-plus', '0.20.4'],
+  ])
+
+  updateBundle.mockClear()
+  const unbounded = await syncInstalledExtensions(load, { enforceUpperBound: false })
+  expect(unbounded.updatedCount).toBe(2)
+  expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
+    ['@harness-together/intelligent-ui', '0.17.0'],
+    ['@harness-together/style-plus', '0.20.4'],
+  ])
 })

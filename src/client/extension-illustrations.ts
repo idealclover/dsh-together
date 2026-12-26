@@ -473,6 +473,17 @@ export function extensionIllustrations(name: Extension, locale: IntroLocale): re
           svg: stylePlusDashboardSvg(locale),
         },
       ]
+    case 'dsh-rewind':
+      return [
+        {
+          id: 'rewind',
+          label: isZh ? '回溯编辑与版本快照' : 'Rewind & Shadow Vault',
+          caption: isZh
+            ? '点击任意已发消息一键回填输入框修改重发，旧分支自动归入影子仓储并保持侧边栏原排序与置顶状态。'
+            : 'Rewind any sent message back into the composer with attachments intact, saving prior branches to the shadow vault while preserving sidebar order and pins.',
+          svg: rewindFlowSvg(locale),
+        },
+      ]
   }
 }
 
@@ -608,5 +619,39 @@ function stylePlusDashboardSvg(locale: IntroLocale): string {
   <rect x="116" y="190" width="408" height="46" rx="14" fill="${SURFACE_CARD}" stroke="#6366F1" stroke-width="1.2"/>
   <text x="136" y="217" fill="${TEXT_3}" font-size="10.5" font-family="system-ui, sans-serif">${composerHint}</text>
   <circle cx="502" cy="213" r="11" fill="#6366F1"/>
+</svg>`
+}
+
+function rewindFlowSvg(locale: IntroLocale): string {
+  const isZh = locale === 'zh'
+  const title = isZh ? '消息回溯重编辑与影子仓储版本切换' : 'Message Rewind, Re-edit & Shadow Vault'
+  const msg1 = isZh ? '原消息：输出测试报告' : 'Original: Generate test report'
+  const badge = isZh ? '回溯编辑' : 'Rewind'
+  const msg2 = isZh ? '重编辑：补充性能对比并输出图表' : 'Edited: Include latency table & chart'
+  const vaultTitle = isZh ? '影子仓储 · 版本链' : 'Shadow Vault · History'
+  const v1 = isZh ? 'v1 原始分支（已备份）' : 'v1 Original (saved)'
+  const v2 = isZh ? 'v2 当前分支（保持置顶与排序）' : 'v2 Active (order & pin kept)'
+
+  return `<svg viewBox="0 0 640 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${title}">
+  <rect x="4" y="4" width="632" height="232" rx="16" fill="${SURFACE_OUTER}" stroke="${BORDER_2}" stroke-width="1.2"/>
+  <text x="26" y="34" fill="${TEXT_1}" font-size="12.5" font-weight="600" font-family="system-ui, sans-serif">${title}</text>
+
+  <rect x="24" y="52" width="350" height="62" rx="12" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="40" y="78" fill="${TEXT_2}" font-size="11" font-family="system-ui, sans-serif">${msg1}</text>
+  <rect x="286" y="64" width="74" height="24" rx="8" fill="rgba(99,102,241,0.14)" stroke="#6366F1" stroke-width="1"/>
+  <text x="323" y="80" text-anchor="middle" fill="#6366F1" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">${badge}</text>
+  <text x="40" y="100" fill="${TEXT_3}" font-size="10" font-family="ui-monospace, monospace">Harness · Model · Attachments preserved</text>
+
+  <rect x="24" y="138" width="350" height="72" rx="12" fill="${SURFACE_CARD}" stroke="#6366F1" stroke-width="1.4"/>
+  <text x="40" y="166" fill="${TEXT_1}" font-size="11.5" font-weight="600" font-family="system-ui, sans-serif">${msg2}</text>
+  <rect x="40" y="182" width="128" height="16" rx="8" fill="rgba(16,185,129,0.14)"/>
+  <text x="104" y="194" text-anchor="middle" fill="#10B981" font-size="9.5" font-weight="600" font-family="system-ui, sans-serif">&lt; 2 / 2 &gt;</text>
+
+  <rect x="394" y="52" width="222" height="158" rx="12" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="410" y="76" fill="${TEXT_2}" font-size="11" font-weight="600" font-family="system-ui, sans-serif">${vaultTitle}</text>
+  <rect x="410" y="92" width="190" height="44" rx="8" fill="${SURFACE_SUB}" stroke="${BORDER_1}"/>
+  <text x="422" y="118" fill="${TEXT_2}" font-size="10.5" font-family="system-ui, sans-serif">${v1}</text>
+  <rect x="410" y="148" width="190" height="46" rx="8" fill="rgba(99,102,241,0.12)" stroke="#6366F1" stroke-width="1.2"/>
+  <text x="422" y="175" fill="${TEXT_1}" font-size="10.5" font-weight="600" font-family="system-ui, sans-serif">${v2}</text>
 </svg>`
 }

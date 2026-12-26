@@ -504,4 +504,82 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(updateBundle).toHaveBeenCalledTimes(2)
     expect(overlay()!.textContent).toContain(`已成功切换到 v${stable}`)
   })
+
+  it('offers opt-out companion extension sync on Together upgrade and reports sync results in one flow', async () => {
+    const stable = bumpMajor(1)
+    fetcher.mockResolvedValueOnce(catalogResponse({
+      latestStable: stable,
+      mirrorSynced: { [stable]: true },
+      releases: [{ version: stable, tag: `v${stable}`, prerelease: false, summary: '新版本更新', source: 'github' }],
+    }))
+
+    const updateBundle = vi.fn(async (pkg: string, version: string) => ({
+      ok: true as const,
+      value: {
+        from: pkg === PLUGIN_PACKAGE_NAME ? PLUGIN_VERSION : '0.15.1',
+        to: version,
+        step: 'install',
+        result: { application: 'restart-required' as const },
+      },
+    }))
+    const listVersions = vi.fn(async (pkg: string) => {
+      if (pkg === PLUGIN_PACKAGE_NAME) {
+        return {
+          ok: true as const,
+          value: {
+            status: 'listed' as const,
+            registry: OFFICIAL_NPM_REGISTRY,
+            installed: PLUGIN_VERSION,
+            versions: [{ version: stable, bundle: true, prerelease: false }],
+          },
+        }
+      }
+      return {
+        ok: true as const,
+        value: {
+          status: 'listed' as const,
+          registry: NPM_MIRROR_REGISTRY,
+          installed: '0.15.1',
+          versions: [
+            { version: '0.17.0', bundle: true, prerelease: false },
+            { version: '0.16.0', bundle: true, prerelease: false },
+          ],
+        },
+      }
+    })
+    const bundles = [
+      { name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const },
+      { name: '@harness-together/intelligent-ui', enabled: true, version: '0.15.1', source: '0.15.1', update: 'registry' as const },
+      { name: 'dsh-side-chat', enabled: true, version: '0.1.0', source: 'link:/dev/side-chat' },
+    ]
+    const loadExtensions: ExtensionActions['loadExtensions'] = async () => ({
+      manager: {
+        listBundles: async () => ({ ok: true as const, value: bundles }),
+        listVersions,
+        updateBundle: updateBundle as never,
+      },
+      bundles,
+    })
+
+    await render(zh, loadExtensions)
+    await openModal()
+
+    const checkbox = overlay()!.querySelector<HTMLInputElement>('[data-role="sync-extensions-toggle"]')
+    expect(checkbox).not.toBeNull()
+    expect(checkbox?.checked).toBe(true)
+    expect(overlay()!.textContent).toContain('同时同步更新已安装的配套扩展（1 个）')
+
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="apply-version"]')!.click()
+    await flush()
+
+    // Updates Together first, then syncs the installed registry extension (using unbounded target since Together upgraded)
+    expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
+      [PLUGIN_PACKAGE_NAME, stable],
+      ['@harness-together/intelligent-ui', '0.17.0'],
+    ])
+    const syncResult = overlay()!.querySelector('[data-role="extension-sync-result"]')
+    expect(syncResult).not.toBeNull()
+    expect(syncResult?.textContent).toContain('智能界面')
+    expect(syncResult?.textContent).toContain('v0.15.1 → v0.17.0')
+  })
 })

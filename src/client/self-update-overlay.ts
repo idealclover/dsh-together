@@ -12,6 +12,7 @@ import { en, zh, type FederatedHarnessKey } from './locales.ts'
 import {
   PLUGIN_PACKAGE_NAME,
   PLUGIN_REPOSITORY_URL,
+  comparePluginVersions,
   parseReleaseAgeFailure,
   summarizeChangelogBetween,
   type PluginReleaseEntry,
@@ -25,6 +26,8 @@ import {
   exemptReleaseAgeBlockers,
   loadSelfUpdateDialogData,
   recoverSelfBundle,
+  syncInstalledExtensions,
+  type Extension,
   type ExtensionActions,
   type Manager,
   type PluginInstallLogChunk,
@@ -35,6 +38,7 @@ import {
   type SelfUpdateDialogData,
   type SelfUpdateOutcome,
   type SubscribePluginManagerEvents,
+  type SyncInstalledExtensionsResult,
   type VersionChannelKind,
 } from './extension-manager.ts'
 
@@ -70,6 +74,7 @@ type OverlayView =
       readonly selectedChannel?: VersionChannelKind
       readonly registry: string | null
       readonly userPickedRegistry: boolean
+      readonly syncExtensions: boolean
     }
   | {
       readonly kind: 'running'
@@ -79,12 +84,13 @@ type OverlayView =
       readonly targetVersion: string
       readonly registry: string | null
       readonly requestId: string
-      readonly step: PluginUpdateStep | 'applying'
+      readonly step: PluginUpdateStep | 'applying' | 'syncExtensions'
       readonly attempt?: PluginInstallProgress['attempt']
       readonly cancelling: boolean
       readonly startedAt: number
       readonly logs: string[]
       readonly logsExpanded: boolean
+      readonly syncExtensions: boolean
     }
   | {
       readonly kind: 'result'
@@ -98,6 +104,8 @@ type OverlayView =
       readonly logsExpanded: boolean
       readonly exempting?: boolean
       readonly exemptError?: string
+      readonly syncExtensions?: boolean
+      readonly extensionSyncResult?: SyncInstalledExtensionsResult
     }
 
 interface GlobalOverlayStore {
@@ -540,6 +548,87 @@ function ensureStyles(): void {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.together-su-sync-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.04));
+  cursor: pointer;
+}
+.together-su-sync-opt input[type="checkbox"] {
+  margin: 2px 0 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--dsw-alias-brand-primary, #2563eb);
+  flex: none;
+  cursor: pointer;
+}
+.together-su-sync-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.together-su-sync-opt-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-sync-opt-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+.together-su-sync-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.04));
+  font-size: 12.5px;
+}
+.together-su-sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.together-su-sync-title {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-sync-summary {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
+.together-su-sync-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.together-su-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
+.together-su-sync-row[data-tone="error"] {
+  color: var(--dsw-alias-label-error, #b91c1c);
+}
+.together-su-sync-row[data-tone="success"] {
+  color: #059669;
+}
 `
   let style = document.head.querySelector(`style[${STYLE_ATTR}]`) as HTMLStyleElement | null
   if (!style) {
@@ -649,6 +738,16 @@ export function createResilientTranslator(hostT: Translate): Translate {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function extensionLabel(name: Extension, t: Translate): string {
+  if (name === 'dsh-orbit') return t('extensions.orbit')
+  if (name === 'dsh-side-chat') return t('extensions.side')
+  if (name === 'dsh-smart-titles') return t('extensions.smartTitles')
+  if (name === 'dsh-intelligent-ui') return t('extensions.intelligentUi')
+  if (name === 'dsh-style-plus') return t('extensions.stylePlus')
+  if (name === 'dsh-rewind') return t('extensions.rewind')
+  return t('extensions.goalPlus')
 }
 
 function resolveResultReleaseAgeFailure(
@@ -798,6 +897,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         ...(data.defaultSelection ? { selectedChannel: data.defaultSelection } : {}),
         registry: defaultOpt?.registry ?? data.defaultRegistry,
         userPickedRegistry: false,
+        syncExtensions: (data.installedRegistryExtensions?.length ?? 0) > 0,
       }
       render()
     } catch (error) {
@@ -863,10 +963,16 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     data: SelfUpdateDialogData,
     targetVersion: string,
     registry: string | null,
+    syncExtensions = false,
   ): Promise<void> {
     if (closed || !options.loadExtensions) return
     const requestId = crypto.randomUUID()
     const fromVersion = data.installedVersion
+    const shouldSyncExtensions = Boolean(
+      syncExtensions
+      && comparePluginVersions(targetVersion, fromVersion) > 0
+      && (data.installedRegistryExtensions?.length ?? 0) > 0,
+    )
     const logs: string[] = []
     view = {
       kind: 'running',
@@ -881,6 +987,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       startedAt: Date.now(),
       logs,
       logsExpanded: false,
+      syncExtensions: shouldSyncExtensions,
     }
     attachProgressListeners(requestId)
     render()
@@ -913,6 +1020,42 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     }
 
     if (closed) return
+
+    let extensionSyncResult: SyncInstalledExtensionsResult | undefined
+    if (
+      shouldSyncExtensions
+      && (outcome.status === 'applied' || outcome.status === 'restart-required')
+      && options.loadExtensions
+    ) {
+      if (view.kind === 'running') {
+        view = { ...view, step: 'syncExtensions', cancelling: false }
+        render()
+      }
+      try {
+        extensionSyncResult = await syncInstalledExtensions(options.loadExtensions, {
+          enforceUpperBound: false,
+          registryOverride: registry,
+        })
+      } catch (error) {
+        extensionSyncResult = {
+          items: (data.installedRegistryExtensions ?? []).map(ext => ({
+            name: ext.name,
+            packageName: ext.packageName,
+            status: 'failed' as const,
+            ...(ext.version ? { fromVersion: ext.version } : {}),
+            detail: errorMessage(error),
+          })),
+          updatedCount: 0,
+          upToDateCount: 0,
+          skippedLocalCount: 0,
+          failedCount: data.installedRegistryExtensions?.length ?? 0,
+          restartRequired: false,
+          releaseAgeEntries: [],
+        }
+      }
+    }
+
+    if (closed) return
     const releaseAgeDetected = resolveResultReleaseAgeFailure(outcome, logs) !== undefined
     view = {
       kind: 'result',
@@ -924,6 +1067,8 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       outcome,
       logs,
       logsExpanded: outcome.status === 'failed' && !releaseAgeDetected,
+      syncExtensions: shouldSyncExtensions,
+      ...(extensionSyncResult ? { extensionSyncResult } : {}),
     }
     render()
     options.onOutcome?.(outcome)
@@ -972,6 +1117,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       startedAt: Date.now(),
       logs,
       logsExpanded: true,
+      syncExtensions: false,
     }
     attachProgressListeners(requestId)
     render()
@@ -1238,6 +1384,29 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         body.appendChild(notesBox)
       }
 
+      if (
+        selected?.relation === 'upgrade'
+        && data.canSelfUpdate
+        && (data.installedRegistryExtensions?.length ?? 0) > 0
+      ) {
+        const extCount = data.installedRegistryExtensions!.length
+        const syncLabel = el('label', 'together-su-sync-opt')
+        const checkbox = document.createElement('input')
+        checkbox.type = 'checkbox'
+        checkbox.checked = selectView.syncExtensions
+        checkbox.dataset.role = 'sync-extensions-toggle'
+        checkbox.addEventListener('change', () => {
+          if (view.kind !== 'select') return
+          view = { ...view, syncExtensions: checkbox.checked }
+          render()
+        })
+        const textWrap = el('span', 'together-su-sync-opt-text')
+        textWrap.appendChild(el('span', 'together-su-sync-opt-title', t('settings.plugin.modal.syncExtensions.label', { count: extCount })))
+        textWrap.appendChild(el('span', 'together-su-sync-opt-note', t('settings.plugin.modal.syncExtensions.note')))
+        syncLabel.append(checkbox, textWrap)
+        body.appendChild(syncLabel)
+      }
+
       dialog.appendChild(body)
 
       // Footer: registry selector + primary install/rollback action.
@@ -1299,7 +1468,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         primaryBtn.disabled = primaryDisabled
         primaryBtn.addEventListener('click', () => {
           if (view.kind !== 'select' || primaryDisabled) return
-          void startSwitch(data, selected.version, view.registry)
+          void startSwitch(data, selected.version, view.registry, view.syncExtensions)
         })
         actions.appendChild(primaryBtn)
       }
@@ -1341,9 +1510,11 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       metaRow.appendChild(elapsed)
       body.appendChild(metaRow)
 
-      const stepOrder: readonly ('checking' | 'removing' | 'installing' | 'applying')[] = running.mode === 'recover'
+      const stepOrder: readonly ('checking' | 'removing' | 'installing' | 'applying' | 'syncExtensions')[] = running.mode === 'recover'
         ? ['installing', 'applying']
-        : ['checking', 'removing', 'installing', 'applying']
+        : running.syncExtensions
+          ? ['checking', 'removing', 'installing', 'applying', 'syncExtensions']
+          : ['checking', 'removing', 'installing', 'applying']
       const activeIdx = running.step === 'restoring'
         ? stepOrder.length
         : Math.max(0, stepOrder.indexOf(running.step))
@@ -1482,6 +1653,51 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       body.appendChild(banner)
     }
 
+    if (resultView.extensionSyncResult && resultView.extensionSyncResult.items.length > 0) {
+      const syncRes = resultView.extensionSyncResult
+      const box = el('div', 'together-su-sync-result')
+      box.dataset.role = 'extension-sync-result'
+      const head = el('div', 'together-su-sync-head')
+      head.appendChild(el('span', 'together-su-sync-title', t('settings.plugin.modal.syncResult.title')))
+      head.appendChild(el('span', 'together-su-sync-summary', t('settings.plugin.modal.syncResult.summary', {
+        updated: syncRes.updatedCount,
+        upToDate: syncRes.upToDateCount,
+        failed: syncRes.failedCount,
+      })))
+      box.appendChild(head)
+
+      const list = el('ul', 'together-su-sync-list')
+      for (const item of syncRes.items) {
+        const li = el('li', 'together-su-sync-row')
+        let detail = ''
+        if (item.status === 'updated' || item.status === 'restart-required') {
+          li.dataset.tone = 'success'
+          detail = t('settings.plugin.modal.syncResult.updated', {
+            from: item.fromVersion ?? '?',
+            to: item.toVersion ?? '?',
+          })
+        } else if (item.status === 'up-to-date') {
+          detail = t('settings.plugin.modal.syncResult.upToDate', {
+            version: item.fromVersion ?? '?',
+          })
+        } else if (item.status === 'skipped-local') {
+          detail = t('settings.plugin.modal.syncResult.skippedLocal')
+        } else {
+          li.dataset.tone = 'error'
+          detail = t('settings.plugin.modal.syncResult.failed', {
+            detail: item.detail ?? item.status,
+          })
+        }
+        li.append(el('span', undefined, extensionLabel(item.name, t)), el('span', undefined, detail))
+        list.appendChild(li)
+      }
+      box.appendChild(list)
+      if (syncRes.releaseAgeEntries.length > 0) {
+        box.appendChild(el('div', 'together-su-release-age-note', t('settings.plugin.modal.syncResult.releaseAgeHint')))
+      }
+      body.appendChild(box)
+    }
+
     if (resultView.logs.length > 0) {
       body.appendChild(renderLogsSection(resultView.logs, resultView.logsExpanded, () => {
         if (view.kind !== 'result') return
@@ -1534,7 +1750,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
           if (needsRecovery) {
             void startRecovery(resultView.data, resultView.fromVersion, resultView.registry, resultView.fromVersion)
           } else {
-            void startSwitch(resultView.data, resultView.targetVersion, resultView.registry)
+            void startSwitch(resultView.data, resultView.targetVersion, resultView.registry, Boolean(resultView.syncExtensions))
           }
         })()
       })
@@ -1584,7 +1800,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         if (needsRecovery) {
           void startRecovery(resultView.data, resultView.targetVersion, nextRegistry, resultView.fromVersion)
         } else {
-          void startSwitch(resultView.data, resultView.targetVersion, nextRegistry)
+          void startSwitch(resultView.data, resultView.targetVersion, nextRegistry, Boolean(resultView.syncExtensions))
         }
       })
       actions.appendChild(retryOtherBtn)

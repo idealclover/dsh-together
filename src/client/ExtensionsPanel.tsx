@@ -3,15 +3,20 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
+  EXTENSION_COMPAT_MANIFEST,
   applyExtensionDetailed,
-  checkUpdate,
+  checkUpdateDetailed,
   exemptReleaseAgeBlockers,
   extensions,
   findExtension,
+  findInstalledRegistryExtensions,
+  findOutdatedInstalledExtensions,
   inspectLocal,
   inspectPublished,
   isExperimentalExtension,
+  isExtensionVersionBelowMin,
   publishedPackageName,
+  syncInstalledExtensions,
   type Extension,
   type ExtensionActions,
   type Plan,
@@ -19,6 +24,7 @@ import {
   type PluginInstallProgress,
   type PluginUpdateProgress,
   type PluginUpdateStep,
+  type SyncExtensionProgress,
 } from './extension-manager.ts'
 import {
   normalizePluginVersion,
@@ -113,6 +119,13 @@ function ExtensionIcon({ kind }: { kind: Extension | 'custom' }) {
       <path d="M18.6 15.4l.72 2.28 2.28.72-2.28.72-.72 2.28-.72-2.28-2.28-.72 2.28-.72.72-2.28Z" fill="currentColor" stroke="none" />
     </svg></span>
   }
+  if (kind === 'dsh-rewind') {
+    return <span className={css.icon}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg></span>
+  }
   return <span className={css.icon}><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="3" y="3" width="6" height="6" rx="1.5" />
     <rect x="11" y="3" width="6" height="6" rx="1.5" />
@@ -127,6 +140,7 @@ function curatedTitle(name: Extension, t: PropsLocale<'federatedHarness'>['t']):
   if (name === 'dsh-smart-titles') return t('extensions.smartTitles')
   if (name === 'dsh-intelligent-ui') return t('extensions.intelligentUi')
   if (name === 'dsh-style-plus') return t('extensions.stylePlus')
+  if (name === 'dsh-rewind') return t('extensions.rewind')
   return t('extensions.goalPlus')
 }
 
@@ -157,6 +171,8 @@ export function ExtensionsPanel({
   const [path, setPath] = useState('')
   const [plan, setPlan] = useState<Plan>()
   const [busy, setBusy] = useState<Extension>()
+  const [syncing, setSyncing] = useState<SyncExtensionProgress | 'idle'>()
+  const [syncNotice, setSyncNotice] = useState<{ text: string; error?: boolean; releaseAgeEntries?: readonly ReleaseAgeExemptEntry[]; exempting?: boolean; exemptError?: string }>()
   const [activeOp, setActiveOp] = useState<ActiveExtensionOp>()
   const [activeSettings, setActiveSettings] = useState<ActiveSettingsView>()
   const [activeIntro, setActiveIntro] = useState<Extension>()
@@ -225,6 +241,15 @@ export function ExtensionsPanel({
         connected = typeof data?.username === 'string'
       } catch (error) { /* An absent Style Plus plugin has no username endpoint. */ }
       if (!signal.aborted) setReady(old => ({ ...old, 'dsh-style-plus': connected }))
+    })()
+    void (async () => {
+      let connected = false
+      try {
+        const response = await fetch('/api/dsh-rewind/status', { cache: 'no-store', signal })
+        const data = response.ok ? await response.json() : undefined
+        connected = data?.ok === true
+      } catch (error) { /* An absent Message Rewind plugin has no status endpoint. */ }
+      if (!signal.aborted) setReady(old => ({ ...old, 'dsh-rewind': connected }))
     })()
     void (async () => {
       try {
@@ -504,7 +529,77 @@ export function ExtensionsPanel({
     </div>
   }
 
-  const locked = busy !== undefined
+  const locked = busy !== undefined || syncing !== undefined
+  const installedRegistry = profile ? findInstalledRegistryExtensions(profile.bundles) : []
+  const outdatedRegistry = profile ? findOutdatedInstalledExtensions(profile.bundles) : []
+  const canBatchSync = Boolean(
+    profile?.manager.listVersions
+    && profile?.manager.updateBundle
+    && installedRegistry.length > 0,
+  )
+
+  async function runBatchSync(onlyBelowMin: boolean) {
+    if (locked || !loadExtensions || !canBatchSync) return
+    setSyncNotice(undefined)
+    setNotice(undefined)
+    reset()
+    setSyncing('idle')
+    try {
+      const result = await syncInstalledExtensions(loadExtensions, {
+        enforceUpperBound: true,
+        onlyBelowMin,
+        onProgress(progress) {
+          setSyncing(progress)
+        },
+      })
+      if (result.failedCount > 0) {
+        const failedDetail = result.items
+          .filter(i => i.status === 'failed' || i.status === 'cancelled')
+          .map(i => `${curatedTitle(i.name, t)}: ${i.detail ?? i.status}`)
+          .join('; ')
+        setSyncNotice({
+          text: t('extensions.compat.syncPartial', {
+            updated: result.updatedCount,
+            failed: result.failedCount,
+            detail: failedDetail,
+          }),
+          error: true,
+          ...(result.releaseAgeEntries.length > 0 ? { releaseAgeEntries: result.releaseAgeEntries } : {}),
+        })
+      } else if (result.updatedCount > 0) {
+        setSyncNotice({
+          text: t('extensions.compat.syncDone', {
+            updated: result.updatedCount,
+            upToDate: result.upToDateCount,
+          }),
+        })
+      } else {
+        setSyncNotice({ text: t('extensions.compat.syncNone') })
+      }
+    } catch (error) {
+      setSyncNotice({ text: `${t('extensions.failed')} · ${message(error)}`, error: true })
+    } finally {
+      setSyncing(undefined)
+      setProfile(undefined)
+      refresh(n => n + 1)
+    }
+  }
+
+  async function exemptAndRetrySync() {
+    const entries = syncNotice?.releaseAgeEntries
+    if (!entries || entries.length === 0 || syncNotice?.exempting || locked) return
+    setSyncNotice(curr => {
+      if (!curr) return curr
+      const { exemptError: _prev, ...rest } = curr
+      return { ...rest, exempting: true }
+    })
+    const res = await exemptReleaseAgeBlockers(entries)
+    if (!res.ok) {
+      setSyncNotice(curr => (curr ? { ...curr, exempting: false, exemptError: res.error } : curr))
+      return
+    }
+    await runBatchSync(false)
+  }
   const claimedKeys = new Set<string>()
   const visibleExtensions = expEnabled
     ? extensions
@@ -606,6 +701,9 @@ export function ExtensionsPanel({
           <div>{plan.packageName} · {plan.kind === 'update' && `${plan.installed} → `}{plan.version}</div>
           <div>{plan.kind === 'install' ? plan.registry ?? plan.spec : plan.registry ?? t('extensions.registry')}</div>
           {plan.kind === 'install' && <div>{plan.description}</div>}
+          {plan.newerRequiresTogetherUpdate && (
+            <div className={css.compatNote}>{t('extensions.compat.newerNeedsTogether', { version: plan.newerRequiresTogetherUpdate })}</div>
+          )}
           <div>{t('extensions.trust')}</div>
           <div className={css.controls}><Button size="sm" disabled={locked} onClick={reset}>{t('extensions.cancel')}</Button>
             <Button size="sm" disabled={locked} onClick={() => apply(plan)}>{t(plan.kind === 'install' ? 'extensions.confirm' : 'extensions.update')}</Button></div>
@@ -627,6 +725,59 @@ export function ExtensionsPanel({
 
   return <div className={css.list}>
     {!profile && !problem && <div role="status">{t('settings.loading')}</div>}
+    {outdatedRegistry.length > 0 && canBatchSync && (
+      <div className={css.compatBanner} data-compat-sync-banner="true" role="status">
+        <div className={css.compatBannerCopy}>
+          <div className={css.compatBannerTitle}>{t('extensions.compat.bannerTitle', { count: outdatedRegistry.length })}</div>
+          <div className={css.compatBannerDetail}>{t('extensions.compat.bannerDetail')}</div>
+        </div>
+        <Button size="sm" disabled={locked} onClick={() => { void runBatchSync(true) }}>
+          {t('extensions.compat.syncAction')}
+        </Button>
+      </div>
+    )}
+    {syncing !== undefined && (
+      <div className={css.syncBanner} role="status" aria-live="polite">
+        {syncing === 'idle'
+          ? t('extensions.busy')
+          : t('extensions.compat.syncing', {
+              index: syncing.index,
+              total: syncing.total,
+              name: curatedTitle(syncing.name, t),
+            })}
+      </div>
+    )}
+    {syncNotice && (
+      <div className={css.syncBanner} role={syncNotice.error ? 'alert' : 'status'}>
+        <span className={syncNotice.error ? css.error : undefined}>{syncNotice.text}</span>
+        {syncNotice.releaseAgeEntries && syncNotice.releaseAgeEntries.length > 0 && (
+          <div className={css.releaseAgeBox} style={{ marginTop: 6 }}>
+            <div className={css.releaseAgeTitle}>{t('extensions.releaseAge.title')}</div>
+            <div className={css.releaseAgeChips}>
+              {syncNotice.releaseAgeEntries.map(entry => (
+                <code key={`${entry.name}@${entry.version}`} className={css.releaseAgeChip}>
+                  {entry.name}@{entry.version}
+                </code>
+              ))}
+            </div>
+            <div className={css.releaseAgeNote}>{t('extensions.releaseAge.scopeNote')}</div>
+            {syncNotice.exemptError && (
+              <div className={css.error}>{t('extensions.releaseAge.failed', { detail: syncNotice.exemptError })}</div>
+            )}
+            <div className={css.controls}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={Boolean(syncNotice.exempting) || locked}
+                onClick={() => { void exemptAndRetrySync() }}
+              >
+                {t(syncNotice.exempting ? 'extensions.releaseAge.applying' : 'extensions.releaseAge.action')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    )}
     {curatedRows.map(({ name, bundle, togetherEntryKey, hasOfficialConfig, liveReady }) => {
       const manager = profile?.manager
       const title = curatedTitle(name, t)
@@ -646,6 +797,11 @@ export function ExtensionsPanel({
       const canOpenInlineSettings = togetherEntryKey !== undefined && renderExtensionSettings !== undefined
       const canOpenOfficialSettings = !canOpenInlineSettings && hasOfficialConfig && bundle !== undefined && openPluginBundle !== undefined
       const canOpenDetails = !canOpenInlineSettings && !canOpenOfficialSettings && bundle !== undefined && openPluginBundle !== undefined
+      const isOutdatedRegistry = Boolean(
+        bundle?.update === 'registry'
+        && !bundle.readOnlyReason
+        && isExtensionVersionBelowMin(name, bundle.version),
+      )
 
       return <div key={name} className={css.item}>
         <ExtensionIcon kind={name} />
@@ -658,6 +814,11 @@ export function ExtensionsPanel({
             <span>{title}</span>
             {isExperimentalExtension(name) && (
               <span className={rows.experimentTag}>{t('settings.experiments.tag')}</span>
+            )}
+            {isOutdatedRegistry && (
+              <span className={css.compatTag} data-extension-outdated={name}>
+                {t('extensions.compat.outdatedBadge', { min: EXTENSION_COMPAT_MANIFEST[name].minVersion })}
+              </span>
             )}
           </div>
           <div className={css.detail} title={detail}>{detail}</div>
@@ -699,9 +860,13 @@ export function ExtensionsPanel({
           )}
           {bundle?.update === 'registry' && !bundle.readOnlyReason && manager?.listVersions && manager.updateBundle &&
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => void run(name, async () => {
-              const next = await checkUpdate(manager, name, bundle)
-              if (next) setPlan(next)
-              else setNotice({ name, text: t('extensions.latest') })
+              const checked = await checkUpdateDetailed(manager, name, bundle)
+              if (checked.status === 'update') setPlan(checked.plan)
+              else if (checked.blockedNewerVersion) {
+                setNotice({ name, text: t('extensions.compat.latestWithNewer', { version: checked.blockedNewerVersion }) })
+              } else {
+                setNotice({ name, text: t('extensions.latest') })
+              }
             })}>{t('extensions.check')}</Button>}
           {bundle ? <Switch label={title} checked={bundle.enabled} disabled={disabled || !!bundle.readOnlyReason || !manager?.setBundleEnabled}
             onChange={enabled => apply({ kind: 'toggle', name, packageName: bundle.name, enabled })} /> : manager?.inspect && manager.installBundle &&
@@ -720,6 +885,9 @@ export function ExtensionsPanel({
           <div>{plan.packageName} · {plan.kind === 'update' && `${plan.installed} → `}{plan.version}</div>
           <div>{plan.kind === 'install' ? plan.registry ?? plan.spec : plan.registry ?? t('extensions.registry')}</div>
           {plan.kind === 'install' && <div>{plan.description}</div>}
+          {plan.newerRequiresTogetherUpdate && (
+            <div className={css.compatNote}>{t('extensions.compat.newerNeedsTogether', { version: plan.newerRequiresTogetherUpdate })}</div>
+          )}
           <div>{t('extensions.trust')}</div>
           <div className={css.controls}><Button size="sm" disabled={locked} onClick={reset}>{t('extensions.cancel')}</Button>
             <Button size="sm" disabled={locked} onClick={() => apply(plan)}>{t(plan.kind === 'install' ? 'extensions.confirm' : 'extensions.update')}</Button></div>
@@ -761,7 +929,12 @@ export function ExtensionsPanel({
     )}
     <div className={css.footer}>
       {problem && <span role="alert" className={css.error}>{problem}</span>}
-      <Button size="sm" variant="outline" disabled={locked} onClick={() => { reset(); setNotice(undefined); refresh(n => n + 1) }}>{t('extensions.refresh')}</Button>
+      {canBatchSync && (
+        <Button size="sm" variant="outline" disabled={locked} onClick={() => { void runBatchSync(false) }}>
+          {t('extensions.compat.syncAllAction')}
+        </Button>
+      )}
+      <Button size="sm" variant="outline" disabled={locked} onClick={() => { reset(); setNotice(undefined); setSyncNotice(undefined); refresh(n => n + 1) }}>{t('extensions.refresh')}</Button>
       {openPlugins && <Button size="sm" variant="outline" disabled={locked} onClick={() => {
         try { openPlugins() } catch (error) { setProblem(message(error)) }
       }}>{t('extensions.manage')}</Button>}
