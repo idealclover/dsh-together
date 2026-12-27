@@ -89,6 +89,7 @@ type OverlayView =
       readonly registry: string | null
       readonly requestId: string
       readonly step: PluginUpdateStep | 'applying' | 'syncExtensions'
+      readonly failedAtStep?: 'checking' | 'removing' | 'installing' | 'applying' | 'syncExtensions'
       readonly attempt?: PluginInstallProgress['attempt']
       readonly cancelling: boolean
       readonly startedAt: number
@@ -808,6 +809,10 @@ function ensureStyles(): void {
 .together-su-step[data-state="done"] {
   color: var(--dsw-alias-label-secondary, #374151);
 }
+.together-su-step[data-state="failed"] {
+  color: var(--dsw-alias-label-error, #b91c1c);
+  font-weight: 500;
+}
 .together-su-step[data-state="warn"] {
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 14%, transparent);
   color: var(--dsw-alias-state-warn-label, #b45309);
@@ -827,6 +832,11 @@ function ensureStyles(): void {
 .together-su-step[data-state="done"] .together-su-dot {
   background: var(--dsw-alias-state-success-primary, #10b981);
   border-color: var(--dsw-alias-state-success-primary, #10b981);
+  color: #ffffff;
+}
+.together-su-step[data-state="failed"] .together-su-dot {
+  background: var(--dsw-alias-state-error-primary, #dc2626);
+  border-color: var(--dsw-alias-state-error-primary, #dc2626);
   color: #ffffff;
 }
 .together-su-step[data-state="active"] .together-su-dot {
@@ -1254,12 +1264,23 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       disposeEvents = options.subscribePluginEvents({
         onUpdateState(progress: PluginUpdateProgress) {
           if (closed || view.kind !== 'running' || progress.requestId !== requestId) return
-          view = { ...view, step: progress.step }
+          const failedAtStep = progress.step === 'restoring'
+            ? (view.step === 'restoring' ? view.failedAtStep : view.step)
+            : undefined
+          view = {
+            ...view,
+            step: progress.step,
+            ...(failedAtStep ? { failedAtStep } : {}),
+          }
           render()
         },
         onInstallState(progress: PluginInstallProgress) {
           if (closed || view.kind !== 'running' || progress.requestId !== requestId) return
-          const nextStep = progress.phase === 'applying' ? 'applying' : view.step === 'restoring' ? 'restoring' : 'installing'
+          const nextStep = view.step === 'restoring'
+            ? 'restoring'
+            : progress.phase === 'applying'
+              ? 'applying'
+              : 'installing'
           const nextCancelling = progress.phase === 'cancelling' ? true : view.cancelling
           view = {
             ...view,
@@ -1347,7 +1368,14 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
           registryOverride: registry,
           onStep(step) {
             if (closed || view.kind !== 'running' || view.requestId !== requestId) return
-            view = { ...view, step }
+            const failedAtStep = step === 'restoring'
+              ? (view.step === 'restoring' ? view.failedAtStep : view.step)
+              : undefined
+            view = {
+              ...view,
+              step,
+              ...(failedAtStep ? { failedAtStep } : {}),
+            }
             render()
           },
         },
@@ -1927,16 +1955,21 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
           ? ['checking', 'removing', 'installing', 'applying', 'syncExtensions']
           : ['checking', 'removing', 'installing', 'applying']
       const activeIdx = running.step === 'restoring'
-        ? stepOrder.length
+        ? (running.failedAtStep ? stepOrder.indexOf(running.failedAtStep) : -1)
         : Math.max(0, stepOrder.indexOf(running.step))
 
       const stepList = el('ol', 'together-su-steps')
       stepOrder.forEach((stepKey, idx) => {
         const li = el('li', 'together-su-step')
-        const state = idx < activeIdx ? 'done' : idx === activeIdx && running.step !== 'restoring' ? 'active' : 'pending'
+        const state = running.step === 'restoring'
+          ? (activeIdx >= 0
+              ? (idx < activeIdx ? 'done' : idx === activeIdx ? 'failed' : 'pending')
+              : 'pending')
+          : (idx < activeIdx ? 'done' : idx === activeIdx ? 'active' : 'pending')
         li.dataset.state = state
         li.dataset.step = stepKey
-        const dot = el('span', 'together-su-dot', state === 'done' ? '✓' : '')
+        const dotText = state === 'done' ? '✓' : state === 'failed' ? '×' : ''
+        const dot = el('span', 'together-su-dot', dotText)
         const label = t(`settings.plugin.modal.step.${stepKey}`, {
           from: running.fromVersion,
           to: running.targetVersion,

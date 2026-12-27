@@ -545,6 +545,28 @@ async function main() {
           process.exit(pub.status ?? 1)
         }
         log('npm', `Published live: https://www.npmjs.com/package/${basename(pkgName)}/v/${targetVersion}`)
+        const syncPackages = [
+          pkgName,
+          '@harness-together/intelligent-ui',
+          '@harness-together/style-plus',
+          '@harness-together/rewind',
+          '@harness-together/side-chat',
+          '@harness-together/smart-titles',
+          '@harness-together/goal-plus',
+        ]
+        await Promise.all(syncPackages.map(async (name) => {
+          const url = `https://registry-direct.npmmirror.com/${encodeURIComponent(name)}/sync?sync_upstream=true`
+          try {
+            const res = await fetch(url, { method: 'PUT', signal: AbortSignal.timeout(15_000) })
+            if (res.ok) {
+              log('npmmirror', `Triggered upstream sync for ${name} (${res.status})`)
+            } else {
+              warn(`npmmirror sync for ${name} returned HTTP ${res.status}`)
+            }
+          } catch (error) {
+            warn(`npmmirror sync for ${name} failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }))
       }
     }
 

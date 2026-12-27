@@ -660,4 +660,78 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(syncResult?.textContent).toContain('智能界面')
     expect(syncResult?.textContent).toContain('v0.15.1 → v0.17.0')
   })
+
+  it('marks only completed steps as done and marks the failing step as failed during restoring', async () => {
+    const stable = bumpMajor(1)
+    fetcher.mockResolvedValueOnce(catalogResponse({
+      latestStable: stable,
+      mirrorSynced: { [stable]: true },
+      releases: [{ version: stable, tag: `v${stable}`, prerelease: false, summary: '新版本更新', source: 'github' }],
+    }))
+
+    let handlers: PluginManagerEventHandlers | undefined
+    let resolveUpdate!: (value: unknown) => void
+    const updateBundle = vi.fn(() => new Promise(resolve => { resolveUpdate = resolve }))
+    const bundles = [
+      { name: PLUGIN_PACKAGE_NAME, enabled: true, version: PLUGIN_VERSION, source: PLUGIN_VERSION, update: 'registry' as const },
+      { name: '@harness-together/intelligent-ui', enabled: true, version: '0.16.0', source: '0.16.0', update: 'registry' as const },
+    ]
+    const loadExtensions: ExtensionActions['loadExtensions'] = async () => ({
+      manager: {
+        listBundles: async () => ({ ok: true as const, value: bundles }),
+        listVersions: async () => ({
+          ok: true as const,
+          value: {
+            status: 'listed' as const,
+            registry: NPM_MIRROR_REGISTRY,
+            installed: PLUGIN_VERSION,
+            versions: [{ version: stable, bundle: true, prerelease: false }],
+          },
+        }),
+        updateBundle: updateBundle as never,
+      },
+      bundles,
+    })
+    const subscribePluginEvents: SubscribePluginManagerEvents = h => {
+      handlers = h
+      return () => { handlers = undefined }
+    }
+
+    await render(zh, loadExtensions, subscribePluginEvents)
+    await openModal()
+
+    overlay()!.querySelector<HTMLButtonElement>('[data-role="apply-version"]')!.click()
+    await flush()
+
+    const requestId = (updateBundle.mock.calls[0]?.[2] as { requestId: string }).requestId
+    handlers?.onUpdateState?.({ requestId, step: 'removing' })
+    handlers?.onUpdateState?.({ requestId, step: 'installing' })
+    handlers?.onUpdateState?.({ requestId, step: 'restoring' })
+    // Even if the rollback install emits `applying`, UI must stay in `restoring` and keep step states intact.
+    handlers?.onInstallState?.({ requestId, phase: 'applying' })
+
+    const states = Object.fromEntries(
+      [...overlay()!.querySelectorAll<HTMLLIElement>('.together-su-step')].map(li => [li.dataset.step, li.dataset.state]),
+    )
+    expect(states).toEqual({
+      checking: 'done',
+      removing: 'done',
+      installing: 'failed',
+      applying: 'pending',
+      syncExtensions: 'pending',
+      restoring: 'warn',
+    })
+
+    resolveUpdate({
+      ok: true,
+      value: {
+        from: PLUGIN_VERSION,
+        to: stable,
+        step: 'install',
+        result: { application: 'failed', error: { code: 'operation-error', diagnostic: 'mirror missing' } },
+        restore: { application: 'applied' },
+      },
+    })
+    await flush()
+  })
 })

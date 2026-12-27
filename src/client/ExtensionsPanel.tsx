@@ -311,7 +311,11 @@ export function ExtensionsPanel({
           if (progress.requestId !== requestId) return
           setActiveOp(curr => {
             if (!curr || curr.requestId !== requestId) return curr
-            const nextStep = progress.phase === 'applying' ? 'applying' : curr.step === 'restoring' ? 'restoring' : 'installing'
+            const nextStep = curr.step === 'restoring'
+              ? 'restoring'
+              : progress.phase === 'applying'
+                ? 'applying'
+                : 'installing'
             return {
               ...curr,
               step: nextStep,
