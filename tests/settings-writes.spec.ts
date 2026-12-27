@@ -5,7 +5,8 @@ import { Simulate } from 'react-dom/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useQueuedWrite, type QueuedWrite } from '../src/client/useQueuedWrite.ts'
 import { SystemPromptsPanel } from '../src/client/SystemPromptsPanel.tsx'
-import type { HarnessSettingsModel } from '../src/client/settingsState.ts'
+import { useHarnessSettings, type HarnessSettingsModel } from '../src/client/settingsState.ts'
+import { DESKTOP_RUNTIME_PATH_HEADER } from '../src/invocations.ts'
 import type { RemoteBridgeSettings } from '../src/remote-bridge.ts'
 import { zh } from '../src/client/locales.ts'
 
@@ -76,5 +77,58 @@ describe('system prompt editor', () => {
     expect(textarea.value).toBe('abcd')
     await act(async () => { root.render(createElement(SystemPromptsPanel, { t, model: model('from another window') })) })
     expect(textarea.value).toBe('from another window')
+  })
+})
+
+describe('harness settings desktop header', () => {
+  it('sends the desktop marker header when saving expEnabled from the Desktop renderer', async () => {
+    const originalLocation = window.location
+    const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return { ok: true, status: 200, json: async () => JSON.parse(String(init.body)) }
+      }
+      return { ok: true, status: 200, json: async () => ({ settings: { dshRemoteMode: 'native' }, teamRevision: 'r1' }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { protocol: 'dsh-app:', hostname: 'app' },
+    })
+    try {
+      let model: HarnessSettingsModel | undefined
+      function Probe() {
+        const current = useHarnessSettings()
+        useEffect(() => { model = current })
+        return null
+      }
+      await act(async () => { root.render(createElement(Probe)) })
+      await act(async () => { model!.save({ expEnabled: true }) })
+      const postCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+      expect(postCall).toBeDefined()
+      expect((postCall?.[1]?.headers as Record<string, string>)?.[DESKTOP_RUNTIME_PATH_HEADER]).toBe('1')
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    }
+  })
+
+  it('omits the desktop marker header on non-Desktop origins', async () => {
+    const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return { ok: true, status: 200, json: async () => JSON.parse(String(init.body)) }
+      }
+      return { ok: true, status: 200, json: async () => ({ settings: { dshRemoteMode: 'native' }, teamRevision: 'r1' }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    let model: HarnessSettingsModel | undefined
+    function Probe() {
+      const current = useHarnessSettings()
+      useEffect(() => { model = current })
+      return null
+    }
+    await act(async () => { root.render(createElement(Probe)) })
+    await act(async () => { model!.save({ expEnabled: true }) })
+    const postCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(postCall).toBeDefined()
+    expect((postCall?.[1]?.headers as Record<string, string>)?.[DESKTOP_RUNTIME_PATH_HEADER]).toBeUndefined()
   })
 })
