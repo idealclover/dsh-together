@@ -124,6 +124,87 @@ function pendingAsyncWakeNotice(agent: Agent): UserMessage | undefined {
   return undefined
 }
 
+/**
+ * Identify pending `next-turn` / `next-step` inbox message IDs that leaked
+ * across a DSH fork boundary (`session/end-seed` with `inherited: true`).
+ * Messages inserted or edited after the seed marker belong to the forked child
+ * and are never returned.
+ *
+ * @param session - Session to inspect.
+ * @returns Message IDs still left pending from the parent's pre-fork inbox.
+ */
+export function inheritedPendingInboxIds(session: Agent['session']): ReadonlySet<string> {
+  if (!session.header.isSeeded || typeof session.snapshotEvents !== 'function') {
+    return new Set()
+  }
+  const events = session.snapshotEvents()
+  const endSeedIndex = events.findIndex(
+    event => event.type === 'session/end-seed' && event.data.inherited === true,
+  )
+  if (endSeedIndex < 0) return new Set()
+
+  const queues: Record<'next-turn' | 'next-step', string[]> = {
+    'next-turn': [],
+    'next-step': [],
+  }
+  for (let i = 0; i < endSeedIndex; i++) {
+    const event = events[i]
+    if (event?.type !== 'agent/inbox/spliced') continue
+    const target = event.data.target
+    if (target !== 'next-turn' && target !== 'next-step') continue
+    const queue = queues[target]
+    const start = event.data.start
+    const removedCount = event.data.removedCount ?? 0
+    if (!Number.isSafeInteger(start) || start < 0 || start > queue.length
+      || !Number.isSafeInteger(removedCount) || removedCount < 0
+      || start + removedCount > queue.length) {
+      return new Set()
+    }
+    queue.splice(start, removedCount, ...event.data.inserted.map(message => message.id))
+  }
+
+  const inherited = new Set<string>([...queues['next-turn'], ...queues['next-step']])
+  if (inherited.size === 0) return inherited
+
+  for (let i = endSeedIndex + 1; i < events.length; i++) {
+    const event = events[i]
+    if (event?.type !== 'agent/inbox/spliced') continue
+    for (const message of event.data.inserted) {
+      inherited.delete(message.id)
+    }
+  }
+  return inherited
+}
+
+/**
+ * Remove residual parent-queued inbox items inherited by an idle forked Agent,
+ * working around DSH 0.4's inbox projection resetting `claim` but not `queues`
+ * at `session/end-seed`.
+ *
+ * @param agent - Newly created or resumed Agent.
+ * @returns Number of leaked inherited inbox items removed.
+ */
+export function clearInheritedForkInbox(agent: Agent): number {
+  if (agent.status !== 'idle') return 0
+  const inbox = agent.inbox
+  if (inbox === undefined || typeof inbox.remove !== 'function') return 0
+  const leaked = inheritedPendingInboxIds(agent.session)
+  if (leaked.size === 0) return 0
+
+  const toRemove: UserMessage['id'][] = []
+  for (const list of [inbox.nextTurn, inbox.nextStep]) {
+    if (!Array.isArray(list)) continue
+    for (const message of list) {
+      if (leaked.has(message.id)) toRemove.push(message.id)
+    }
+  }
+  let removed = 0
+  for (const id of toRemove) {
+    if (inbox.remove(id)) removed += 1
+  }
+  return removed
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     federatedHarness: FederatedHarnessRuntime
@@ -1260,6 +1341,14 @@ export class FederatedHarnessRuntime extends Service {
     }, 'federated-harness: shared tool request poller')
     ctx.effect(() => ctx.on('agent/created', async ({ agent, signal }) => {
       if (isIsolatedAgent(agent)) return
+      try {
+        const cleared = clearInheritedForkInbox(agent)
+        if (cleared > 0) {
+          this.ctx.logger.debug('federated-harness: cleared %d inherited fork inbox item(s) for %s', cleared, agent.session.id)
+        }
+      } catch (error: unknown) {
+        this.ctx.logger.debug('federated-harness: inherited fork inbox cleanup failed: %s', String(error))
+      }
       try {
         if (agent.session.header.parentSession === undefined) {
           const teamMode = readRemoteBridgeSettings(this.config.remoteSettingsPath).agentTeamMode ?? DEFAULT_AGENT_TEAM_MODE

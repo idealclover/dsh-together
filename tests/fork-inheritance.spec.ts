@@ -3,8 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CommandId, type CommandId as CommandIdType } from '@deepseek-ai/dsh-commands'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { FederatedStateStore } from '../src/state.ts'
-import { inheritedHarnessSelection } from '../src/runtime.ts'
+import { clearInheritedForkInbox, inheritedHarnessSelection, inheritedPendingInboxIds } from '../src/runtime.ts'
 import { testSession } from './harness.ts'
 
 const roots: string[] = []
@@ -128,5 +131,134 @@ describe('fork inheritance', () => {
       selected: { harness: 'codex', model: 'gpt-5.3' },
       bindings: {},
     })
+  })
+
+  it('clears parent-queued inbox items leaked across session/end-seed while preserving child-queued items', () => {
+    const turn1Msg = createUserMessage('输出1', { kind: 'user' })
+    const leakedMsg = createUserMessage('输出2', { kind: 'user' })
+    const childMsg = createUserMessage('新消息', { kind: 'user' })
+
+    const events: SessionEvent[] = [
+      {
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(0),
+        time: 1000,
+        data: { target: 'next-turn', start: 0, inserted: [turn1Msg] },
+      },
+      {
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(1),
+        time: 1001,
+        data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+      },
+      {
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(2),
+        time: 1002,
+        data: { target: 'next-turn', start: 0, inserted: [leakedMsg] },
+      },
+      {
+        type: 'session/end-seed',
+        seq: SessionSeq(3),
+        time: 1003,
+        data: { inherited: true },
+      },
+      {
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(4),
+        time: 2000,
+        data: { target: 'next-turn', start: 1, inserted: [childMsg] },
+      },
+    ]
+
+    const seededSession = {
+      id: 'fork-child-inbox',
+      header: { id: 'fork-child-inbox', isSeeded: true },
+      snapshotEvents: () => events,
+    } as unknown as Session
+
+    const leakedIds = inheritedPendingInboxIds(seededSession)
+    expect([...leakedIds]).toEqual([leakedMsg.id])
+
+    let nextTurn: UserMessage[] = [leakedMsg, childMsg]
+    const removedIds: string[] = []
+    const agent = {
+      status: 'idle',
+      session: seededSession,
+      inbox: {
+        get nextTurn() { return nextTurn },
+        nextStep: [],
+        remove(id: UserMessage['id']) {
+          const idx = nextTurn.findIndex(m => m.id === id)
+          if (idx < 0) return false
+          nextTurn = nextTurn.toSpliced(idx, 1)
+          removedIds.push(id)
+          return true
+        },
+      },
+    } as unknown as Agent
+
+    expect(clearInheritedForkInbox(agent)).toBe(1)
+    expect(removedIds).toEqual([leakedMsg.id])
+    expect(nextTurn.map(m => m.id)).toEqual([childMsg.id])
+
+    // Calling again is an idempotent no-op.
+    expect(clearInheritedForkInbox(agent)).toBe(0)
+  })
+
+  it('does not remove inherited inbox items when edited after end-seed, or on non-seeded/running agents', () => {
+    const editedMsg = createUserMessage('编辑后的输出2', { kind: 'user' })
+    const events: SessionEvent[] = [
+      {
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(0),
+        time: 1000,
+        data: { target: 'next-turn', start: 0, inserted: [editedMsg] },
+      },
+      {
+        type: 'session/end-seed',
+        seq: SessionSeq(1),
+        time: 1001,
+        data: { inherited: true },
+      },
+      {
+        type: 'agent/inbox/spliced',
+        seq: SessionSeq(2),
+        time: 1500,
+        data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [editedMsg], outcome: 'canceled' },
+      },
+    ]
+
+    const editedSession = {
+      id: 'fork-edited',
+      header: { id: 'fork-edited', isSeeded: true },
+      snapshotEvents: () => events,
+    } as unknown as Session
+    expect(inheritedPendingInboxIds(editedSession).size).toBe(0)
+
+    const ordinarySession = {
+      id: 'ordinary',
+      header: { id: 'ordinary', isSeeded: false },
+      snapshotEvents: () => events.slice(0, 1),
+    } as unknown as Session
+    expect(inheritedPendingInboxIds(ordinarySession).size).toBe(0)
+
+    const runningSession = {
+      id: 'fork-running',
+      header: { id: 'fork-running', isSeeded: true },
+      snapshotEvents: () => events.slice(0, 2),
+    } as unknown as Session
+    const removed: string[] = []
+    const runningAgent = {
+      status: 'running',
+      session: runningSession,
+      inbox: {
+        nextTurn: [editedMsg],
+        nextStep: [],
+        remove(id: string) { removed.push(id); return true },
+      },
+    } as unknown as Agent
+    expect(clearInheritedForkInbox(runningAgent)).toBe(0)
+    expect(removed).toEqual([])
   })
 })
