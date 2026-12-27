@@ -714,7 +714,7 @@ it('syncs only installed registry-managed companion extensions and skips local l
         status: 'listed' as const,
         registry: OFFICIAL_NPM_REGISTRY,
         installed: '0.20.2',
-        versions: [{ version: '0.20.4', bundle: true, prerelease: false }],
+        versions: [{ version: '0.20.5', bundle: true, prerelease: false }],
       })
     }
     return ok({
@@ -736,7 +736,7 @@ it('syncs only installed registry-managed companion extensions and skips local l
   expect(bounded.restartRequired).toBe(true)
   expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
     ['@harness-together/intelligent-ui', '0.16.0'],
-    ['@harness-together/style-plus', '0.20.4'],
+    ['@harness-together/style-plus', '0.20.5'],
   ])
 
   updateBundle.mockClear()
@@ -744,7 +744,7 @@ it('syncs only installed registry-managed companion extensions and skips local l
   expect(unbounded.updatedCount).toBe(2)
   expect(updateBundle.mock.calls.map(c => [c[0], c[1]])).toEqual([
     ['@harness-together/intelligent-ui', '0.17.0'],
-    ['@harness-together/style-plus', '0.20.4'],
+    ['@harness-together/style-plus', '0.20.5'],
   ])
 })
 

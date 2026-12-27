@@ -62,7 +62,7 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
   }),
   'dsh-style-plus': Object.freeze({
     packageName: '@harness-together/style-plus',
-    minVersion: '0.20.4',
+    minVersion: '0.20.5',
     coupling: 'loose',
   }),
   'dsh-side-chat': Object.freeze({
