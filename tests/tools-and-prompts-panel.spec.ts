@@ -308,6 +308,48 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
     expect(iconImg?.getAttribute('src')).toBe('/api/plugin-manager/icon/dsh-remote-ssh.svg')
   })
 
+  it('survives a throwing host locale resolver when rendering localized bundle metadata', async () => {
+    const harness = createHarnessModel()
+    const loadExtensions = vi.fn(async () => ({
+      manager: { listBundles: async () => ({ ok: true as const, value: [] }) },
+      bundles: [
+        {
+          name: 'dsh-remote-ssh',
+          enabled: true,
+          meta: {
+            title: { en: 'Remote SSH Workspace', zh: '远程 SSH 工作区' },
+            description: { en: 'Manage remote SSH hosts', zh: '管理远程 SSH 主机' },
+          },
+        },
+      ],
+    }))
+    await act(async () => {
+      root.render(createElement(ToolsAndPromptsPanel, {
+        t,
+        model: {
+          settings: harness.read(),
+          loading: false,
+          saving: false,
+          saved: false,
+          error: undefined,
+          reload: () => {},
+          refreshDiscovery: async () => {},
+          save: () => {},
+          saveSoon: () => {},
+          flush: () => {},
+          retry: () => {},
+        },
+        loadExtensions,
+        resolveLocalizedText: () => { throw new TypeError("Cannot read properties of undefined (reading 'fallbackChain')") },
+      }))
+    })
+    await flush()
+
+    const card = container.querySelector('[data-bundle-id="plugin:dsh-remote-ssh"]')!
+    expect(card.textContent).toContain('远程 SSH 工作区')
+    expect(card.textContent).toContain('管理远程 SSH 主机')
+  })
+
   it('auto-expands search hits, switches between Custom Prompts and Prompt Matrix views, and shows auto-injected footer', async () => {
     const harness = createHarnessModel()
     await harness.rerender()

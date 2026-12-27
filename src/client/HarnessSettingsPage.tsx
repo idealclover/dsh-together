@@ -2,7 +2,7 @@ import { ExtensionsPanel } from './ExtensionsPanel.tsx'
 import type { ExtensionActions } from './extension-manager.ts'
 import { TOGETHER_EXTENSION_SETTINGS_SLOT, type TogetherExtensionSettingsOwnerProps } from './extension-settings-contract.ts'
 /** Tabbed Harness settings on one row anatomy and the host's own controls. */
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Component, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ErrorInfo, type ReactNode } from 'react'
 import { IconSlidersTwoOutlineRegular, SegmentedTabs, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -108,6 +108,53 @@ function useStableScroller(active: Tab) {
     if (scroller.current !== null) scroller.current.scrollTop = 0
   }, [active])
   return page
+}
+
+interface TabBoundaryProps {
+  readonly resetKey: string
+  readonly fallbackLabel: string
+  readonly retryLabel: string
+  readonly children: ReactNode
+}
+
+interface TabBoundaryState {
+  readonly error: Error | null
+}
+
+/** Isolate render failures inside an individual settings tab so the whole section never disappears. */
+class SettingsTabErrorBoundary extends Component<TabBoundaryProps, TabBoundaryState> {
+  override state: TabBoundaryState = { error: null }
+
+  static getDerivedStateFromError(error: Error): TabBoundaryState {
+    return { error }
+  }
+
+  override componentDidUpdate(prevProps: TabBoundaryProps): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
+      this.setState({ error: null })
+    }
+  }
+
+  override componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    // Captured in state for inline recovery; never let a tab error unmount the settings section.
+  }
+
+  override render(): ReactNode {
+    if (this.state.error !== null) {
+      return (
+        <div className={css.notice} role="alert" data-tone="error">
+          <span className={css.noticeText}>
+            {this.props.fallbackLabel}
+            {this.state.error.message ? ` (${this.state.error.message})` : ''}
+          </span>
+          <button type="button" className={css.retry} onClick={() => { this.setState({ error: null }) }}>
+            {this.props.retryLabel}
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
 }
 
 /**
@@ -303,6 +350,7 @@ export function HarnessSettingsPage({
         </div>
       ) : null}
       {model.loading ? <div className={css.loading}><span className={css.spinner} role="status" aria-label={t('settings.loading')} /></div> : (
+        <SettingsTabErrorBoundary resetKey={active} fallbackLabel={t('settings.loadError')} retryLabel={t('settings.retry')}>
         <div className={css.pages} ref={pagesRef}>
           <div className={css.leaving} ref={leavingRef} aria-hidden="true" />
           {active === 'extensions' && <div role="tabpanel" className={css.panel}
@@ -372,6 +420,7 @@ export function HarnessSettingsPage({
               subscribeDshCatalog={subscribeReviewCatalog} subscribeNativeCatalog={subscribeNativeCatalog} />
           </div>
         </div>
+        </SettingsTabErrorBoundary>
       )}
     </div>
   )

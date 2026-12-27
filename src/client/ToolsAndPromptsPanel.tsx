@@ -90,11 +90,20 @@ function resolveTextValue(
   localeCode: string,
 ): string | undefined {
   if (text === undefined) return undefined
-  const resolved = resolveLocalizedText
-    ? resolveLocalizedText(text)
-    : typeof text === 'string'
+  let resolved: string | undefined
+  if (resolveLocalizedText) {
+    try {
+      const candidate = resolveLocalizedText(text)
+      if (typeof candidate === 'string') resolved = candidate
+    } catch {
+      // Fall back to direct map lookup if a host locale resolver throws during reload.
+    }
+  }
+  if (resolved === undefined) {
+    resolved = typeof text === 'string'
       ? text
       : (text[localeCode] ?? text.en ?? Object.values(text)[0] ?? '')
+  }
   const trimmed = resolved.trim()
   return trimmed === '' ? undefined : trimmed
 }

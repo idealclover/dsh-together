@@ -520,8 +520,14 @@ export function apply(ctx: ClientContext): void {
     const rootCtx = resolveRootContext(scope)
     const loadExtensions = () => listExtensions(key => rootCtx.get(key as never))
     const resolveLocalizedText = (text: LocalizedText): string => {
-      const resolver = (scope.locale as unknown as { resolveText?: (value: LocalizedText) => string }).resolveText
-      if (typeof resolver === 'function') return resolver(text)
+      const locale = scope.locale as unknown as { resolveText?: (value: LocalizedText) => string }
+      if (typeof locale?.resolveText === 'function') {
+        try {
+          return locale.resolveText(text)
+        } catch {
+          // Fall through to local map resolution if the host locale reloads or rejects a value.
+        }
+      }
       if (typeof text === 'string') return text
       const lang = t('locale.code')
       return text[lang] ?? text.en ?? Object.values(text)[0] ?? ''

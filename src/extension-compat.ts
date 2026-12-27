@@ -51,7 +51,7 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
   }),
   'dsh-cc-switch': Object.freeze({
     packageName: '@harness-together/cc-switch',
-    minVersion: '0.4.1',
+    minVersion: '0.4.2',
     coupling: 'loose',
   }),
   'dsh-intelligent-ui': Object.freeze({
