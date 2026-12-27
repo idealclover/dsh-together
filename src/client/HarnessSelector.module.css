@@ -1,6 +1,10 @@
 .root {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
+  max-width: 100%;
 }
 
 /* Composer chip matching the sibling model/permission triggers: 28px tall,
