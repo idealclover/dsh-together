@@ -46,6 +46,16 @@
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-28 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.28"><code>v0.1.28</code></a> · 全面适配 DSH 0.4.0，推出按插件共享提示词与工具、工具自动摘要及费用控制</strong></summary>
+        <ul>
+          <li><strong>按 DSH 插件共享提示词与工具</strong>：整合提示词与工具配置，支持以 DSH 插件为单位一键共享整套能力，外部引擎直接复用 DSH 插件生态；扩展中心同步升级为图标与简介卡片，支持一键协同更新配套扩展。</li>
+          <li><strong>工具自动附加执行摘要</strong>：为工具调用自动生成简洁可读的执行描述，支持多供应商模型翻译，长任务进度一眼看懂。</li>
+          <li><strong>费用控制与原生对话分叉</strong>：新增费用控制面板与缓存倒计时洞察；在任意位置分叉或编辑消息时，支持原生分叉的引擎无缝延续，其余引擎自动通过切点笔记与日志完成交接。</li>
+          <li><strong>配套扩展同步升级</strong>：全套扩展完成 DSH 0.4.0 正式版适配，<strong>外观风格（Style Plus <code>v0.20.5</code>）</strong>新增起始页宽屏自适应与自由拖拽列宽记忆，<strong>时空回溯（Rewind）</strong>正式入驻扩展中心。</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.26"><code>v0.1.26</code></a> · 修复 Windows 下 <code>dsh_job_run</code> 后台作业适配</strong></summary>
         <ul>
           <li><strong>Windows 后台作业自动路由 <code>pwsh</code></strong>：<code>dsh_job_run</code> 改为按当前平台及 DSH 工具注册表动态解析底层 Shell 工具（Windows 优先 <code>pwsh</code>、Unix 优先 <code>bash</code> 并支持互相回退），修复 Windows 上硬编码 <code>bash</code> 导致报错 <code>unknown tool "bash"</code> 的问题。</li>
@@ -53,7 +63,7 @@
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.25"><code>v0.1.25</code></a> · 共享工具与搜索稳定性升级，适配 DSH 0.4.0 预览版</strong></summary>
         <ul>
           <li><strong>共享工具与后台任务稳定性</strong>：修复 Steering 误中断运行中工具及孤儿工具卡死「运行态」的问题，完善后台任务（<code>dsh_job_run</code>）异步唤醒链路，并精简 MCP 命名空间为 <code>dsh</code>。</li>
@@ -109,6 +119,9 @@
       </details>
     </td>
     <td width="36%" valign="top" align="center">
+      <img src="assets/news-v0.1.28-zh.svg" alt="DSH Together v0.1.28 核心新特性示意图：按插件共享提示词与工具、工具执行自动摘要、费用与缓存洞察" width="100%" />
+      <p align="center"><sub><strong>v0.1.28 核心升级一览</strong><br />按插件共享能力 + 工具自动摘要 + 费用与分叉</sub></p>
+      <br />
       <img src="assets/news-style-plus.png" alt="外观风格（Style Plus）实机界面：悬浮层级架构、液态玻璃材质、Together 星轨动态画布与 Bento 起始页看板" width="100%" />
       <p align="center"><sub><strong>「外观风格」实机界面预览</strong><br />悬浮层级 + 液态玻璃 + Together 星轨画布与 Bento 看板</sub></p>
       <br />

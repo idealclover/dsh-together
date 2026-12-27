@@ -46,6 +46,16 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
   <tr>
     <td width="64%" valign="top">
       <details open>
+        <summary><strong>2026-12-28 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.28"><code>v0.1.28</code></a> · Full DSH 0.4.0 Support, Plugin-Level Capability Sharing, Auto Tool Summaries &amp; Cost Insights</strong></summary>
+        <ul>
+          <li><strong>Share Prompts &amp; Tools by DSH Plugin</strong>: Unified prompt and tool management lets you share an entire DSH plugin's prompt and tool bundle across external agents in one click; the Extensions hub now displays icons and descriptions with one-click coordinated updates.</li>
+          <li><strong>Automatic Tool Execution Summaries</strong>: Generates concise human-readable descriptions for tool calls with multi-provider model translation, making long workflows effortless to follow.</li>
+          <li><strong>Cost Control &amp; Seamless Forking</strong>: Added a Cost Control panel and cache countdown insights; branching or editing at any turn uses native session fork where supported and falls back to cut-aware notes and log handoff otherwise.</li>
+          <li><strong>Companion Extensions Upgrade</strong>: All companion extensions now support DSH 0.4.0 stable, including <strong>Style Plus (<code>v0.20.5</code>)</strong> with wide-screen responsive start-page layouts and resizable column memory, plus <strong>Rewind</strong> in the Extensions hub.</li>
+        </ul>
+      </details>
+      <hr />
+      <details open>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.26"><code>v0.1.26</code></a> · Fix Windows <code>dsh_job_run</code> Background Job Routing</strong></summary>
         <ul>
           <li><strong>Dynamic Shell Tool Resolution on Windows</strong>: <code>dsh_job_run</code> now detects the active shell tool from the DSH tool registry (preferring <code>pwsh</code> on Windows and <code>bash</code> on Unix with cross-fallback), fixing <code>unknown tool "bash"</code> errors when external harnesses launch background jobs on Windows.</li>
@@ -53,7 +63,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
         </ul>
       </details>
       <hr />
-      <details open>
+      <details>
         <summary><strong>2026-12-24 · <a href="https://github.com/shkzhang/dsh-together/releases/tag/v0.1.25"><code>v0.1.25</code></a> · Shared Tool &amp; Session Search Reliability, DSH 0.4.0 Prerelease Support</strong></summary>
         <ul>
           <li><strong>Shared Tool &amp; Background Job Reliability</strong>: Fixed steering prematurely cancelling active tools and orphaned tool calls sticking in the running state, hardened async background-job (<code>dsh_job_run</code>) wakeup delivery, and shortened the MCP namespace to <code>dsh</code>.</li>
@@ -109,6 +119,9 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
       </details>
     </td>
     <td width="36%" valign="top" align="center">
+      <img src="assets/news-v0.1.28-en.svg" alt="DSH Together v0.1.28 highlights: plugin-level prompt and tool sharing, automatic tool summaries, cost insights, and native fork" width="100%" />
+      <p align="center"><sub><strong>v0.1.28 Key Highlights</strong><br />Plugin-level sharing + Auto summaries + Cost &amp; Fork</sub></p>
+      <br />
       <img src="assets/news-style-plus.png" alt="Style Plus live interface: Layered layout, Liquid glass material, Together orbital constellation canvas, and Bento start-page dashboard" width="100%" />
       <p align="center"><sub><strong>Style Plus Live Interface</strong><br />Layered frame + Liquid glass + Together constellations &amp; Bento home</sub></p>
       <br />

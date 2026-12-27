@@ -233,11 +233,16 @@ function tryRevParse(ref) {
 }
 
 function findPreviousVersionTag(excludeTag) {
+  const isStableTarget = !excludeTag.includes('-')
   const tags = runCapture('git', ['tag', '-l', 'v*', '--sort=-version:refname'])
     .split('\n')
     .map(s => s.trim())
     .filter(Boolean)
-  return tags.find(t => t !== excludeTag && /^v\d+\.\d+\.\d+/u.test(t)) ?? null
+  return tags.find(t => {
+    if (t === excludeTag || !/^v\d+\.\d+\.\d+/u.test(t)) return false
+    if (isStableTarget && t.includes('-')) return false
+    return true
+  }) ?? null
 }
 
 function generateReleaseNotes(pkgName, version, prevTag, customNotes) {

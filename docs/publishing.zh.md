@@ -1,8 +1,10 @@
 # DSH Together · 一键发布与站点说明
 
-## 更新最新动态
+## 更新最新动态与发布说明
 
-在[中文首页](../README.md#news)和[英文首页](../README.en.md#news)的动态列表顶部同步插入新条目。每条用 `<summary>` 放日期、版本和标题，正文放在同一个 `<details>` 内。只给最新两条保留 `open` 属性；原第二条移到第三位时去掉 `open`，保留全文。发布前运行[动态展示测试](../tests/readme-news.spec.ts)检查两种语言的默认展开状态和顺序。
+发布正式版前请遵循[发布说明文案写作指导](./release-notes-guide.md)：主更新日志聚焦核心功能与配套扩展更新，技术细节拆入 `docs/releases/v<version>.md`。
+
+在[中文首页](../README.md#news)和[英文首页](../README.en.md#news)的动态列表顶部同步插入新条目（仅放重要正式功能并附配图，不提及实验性功能）。每条用 `<summary>` 放日期、版本和标题，正文放在同一个 `<details>` 内。只给最新两条保留 `open` 属性；原第二条移到第三位时去掉 `open`，保留全文。发布前运行[动态展示测试](../tests/readme-news.spec.ts)检查两种语言的默认展开状态和顺序。
 
 ## 一键推送 GitHub + 发布 GitHub Release + 发布 npm
 
