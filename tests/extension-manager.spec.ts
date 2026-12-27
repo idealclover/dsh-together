@@ -755,7 +755,7 @@ it('gates dsh-cc-switch behind the Experimental features switch with matching co
   expect(publishedPackageName('dsh-cc-switch')).toBe('@harness-together/cc-switch')
   expect(EXTENSION_COMPAT_MANIFEST['dsh-cc-switch']).toEqual({
     packageName: '@harness-together/cc-switch',
-    minVersion: '0.4.0',
+    minVersion: '0.4.1',
     coupling: 'loose',
   })
 })

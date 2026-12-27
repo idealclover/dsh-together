@@ -45,18 +45,18 @@ export interface ExtensionCompatRule {
 export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, ExtensionCompatRule>> = Object.freeze({
   'dsh-orbit': Object.freeze({
     packageName: '@harness-together/orbit',
-    minVersion: '0.2.0',
+    minVersion: '0.2.1',
     maxExclusiveVersion: '0.3.0',
     coupling: 'tight',
   }),
   'dsh-cc-switch': Object.freeze({
     packageName: '@harness-together/cc-switch',
-    minVersion: '0.4.0',
+    minVersion: '0.4.1',
     coupling: 'loose',
   }),
   'dsh-intelligent-ui': Object.freeze({
     packageName: '@harness-together/intelligent-ui',
-    minVersion: '0.16.0',
+    minVersion: '0.16.1',
     maxExclusiveVersion: '0.17.0',
     coupling: 'tight',
   }),
@@ -72,17 +72,17 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
   }),
   'dsh-smart-titles': Object.freeze({
     packageName: '@harness-together/smart-titles',
-    minVersion: '0.1.3',
+    minVersion: '0.1.4',
     coupling: 'loose',
   }),
   'dsh-goal-plus': Object.freeze({
     packageName: '@harness-together/goal-plus',
-    minVersion: '0.1.3',
+    minVersion: '0.1.4',
     coupling: 'loose',
   }),
   'dsh-rewind': Object.freeze({
     packageName: '@harness-together/rewind',
-    minVersion: '0.1.0',
+    minVersion: '0.1.1',
     coupling: 'loose',
   }),
 })
