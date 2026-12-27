@@ -77,7 +77,7 @@ describe('Harness settings routes', () => {
   const cliPlan = vi.fn(async (): Promise<CliInstallPlan> => ({ kind: 'manual', reason: 'platform', url: 'https://cursor.com' }))
   const cliInstall = vi.fn(async (): Promise<CliInstallResult> => ({ status: 'ready', version: '1.2.3' }))
   const checkPluginUpdate = vi.fn<() => Promise<PluginRelease>>()
-  const listPluginReleases = vi.fn<() => Promise<PluginReleaseCatalog>>()
+  const listPluginReleases = vi.fn<(options?: { readonly includeBeta?: boolean }) => Promise<PluginReleaseCatalog>>()
 
   const modelsChanged = vi.fn()
   const refreshClaudeDiscovery = vi.fn(async () => {})
@@ -236,6 +236,9 @@ describe('Harness settings routes', () => {
         releases: [{ version: '1.2.3', tag: 'v1.2.3', prerelease: false, source: 'github' }],
       },
     })
+    expect(listPluginReleases).toHaveBeenLastCalledWith(undefined)
+    expect((await call(`${PLUGIN_RELEASES_ROUTE}?includeBeta=1`, 'GET', undefined, local)).status).toBe(200)
+    expect(listPluginReleases).toHaveBeenLastCalledWith({ includeBeta: true })
     listPluginReleases.mockRejectedValueOnce(new Error('secret'))
     expect(await call(PLUGIN_RELEASES_ROUTE, 'GET', undefined, local)).toEqual({
       status: 503,

@@ -211,7 +211,7 @@ interface ControlRouteOptions {
   readonly network?: ReturnType<typeof createDownloadNetwork>
   readonly cliInstaller?: Pick<CliInstaller, 'plan' | 'install' | 'pending' | 'progress'>
   readonly checkPluginUpdate?: () => Promise<PluginRelease>
-  readonly listPluginReleases?: () => Promise<PluginReleaseCatalog>
+  readonly listPluginReleases?: (options?: { readonly includeBeta?: boolean }) => Promise<PluginReleaseCatalog>
   readonly exemptReleaseAge?: (request: ReleaseAgeExemptRequest) => Promise<ExemptReleaseAgeResult>
   readonly listPromptSections?: () => Promise<DshPromptCatalog>
   readonly listAlwaysSharedTools?: () => readonly string[]
@@ -488,7 +488,10 @@ export function registerControlRoutes(
     handler: async (request, response, peer) => {
       if (request.method !== 'GET') { json(response, 405, { error: 'method not allowed' }); return }
       if (!admittedBrowser(ctx, request, peer)) { json(response, 403, { error: 'Authenticated browser required' }); return }
-      try { json(response, 200, await listPluginReleases()) }
+      const url = new URL(request.url ?? PLUGIN_RELEASES_ROUTE, 'http://localhost')
+      const rawBeta = url.searchParams.get('includeBeta')
+      const includeBeta = rawBeta === '1' || rawBeta === 'true'
+      try { json(response, 200, await listPluginReleases(includeBeta ? { includeBeta: true } : undefined)) }
       catch (error) {
         ctx.logger.debug('federated-harness: plugin release catalog lookup failed: %s', error)
         json(response, 503, { error: 'PLUGIN_RELEASES_LOOKUP_FAILED' })

@@ -1164,8 +1164,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       modelInsights,
       network,
       checkPluginUpdate: () => checkPluginUpdate(resolved.pluginUpdateTimeoutMs, network.fetcher),
-      listPluginReleases: () => fetchPluginReleaseCatalog(resolved.pluginUpdateTimeoutMs, network.fetcher, {
+      listPluginReleases: (opts) => fetchPluginReleaseCatalog(resolved.pluginUpdateTimeoutMs, network.fetcher, {
         packageRoot: resolve(dirname(fileURLToPath(import.meta.url)), '..'),
+        includeBeta: opts?.includeBeta === true,
       }),
       exemptReleaseAge: request => exemptProfileReleaseAgeBlockers(request, {
         ctx: routeCtx,

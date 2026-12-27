@@ -62,7 +62,17 @@ export function cleanReleaseNotes(raw: string | null | undefined): string | unde
   text = text.replace(/\n?\*\*Full Changelog\*\*:.*$/imu, '').trim()
   text = text.replace(/^##\s+What's Changed\s*\n+/iu, '').trim()
   if (!text) return undefined
-  return text.length > 2400 ? `${text.slice(0, 2400).trimEnd()}…` : text
+  return text.length > 8000 ? `${text.slice(0, 8000).trimEnd()}…` : text
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&nbsp;', ' ')
 }
 
 function stripHtmlToPlainLines(html: string): string {
@@ -70,15 +80,48 @@ function stripHtmlToPlainLines(html: string): string {
     .replace(/<li[^>]*>/giu, '\n- ')
     .replace(/<\/(?:li|p|div|tr|h[1-6])>/giu, '\n')
     .replace(/<br\s*\/?>/giu, '\n')
-    .replace(/<code[^>]*>(.*?)<\/code>/giu, '`$1`')
-    .replace(/<strong[^>]*>(.*?)<\/strong>/giu, '$1')
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/giu, '`$1`')
     .replace(/<[^>]+>/gu, '')
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-  return withBreaks
+  return decodeHtmlEntities(withBreaks)
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/gu, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+}
+
+function convertHtmlToMarkdown(html: string): string {
+  let text = html.replace(/\r\n/gu, '\n')
+  text = text.replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/giu, (_m, inner: string) => {
+    const innerMd = convertHtmlToMarkdown(inner)
+    if (!innerMd) return '\n'
+    return `\n${innerMd.split('\n').map(line => `> ${line}`).join('\n')}\n`
+  })
+  text = text.replace(/<a\s+[^>]*href=(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/giu, (_m, dHref: string | undefined, sHref: string | undefined, label: string) => {
+    const href = (dHref ?? sHref ?? '').trim()
+    const cleanLabel = decodeHtmlEntities(label.replace(/<[^>]+>/gu, '')).replace(/\s+/gu, ' ').trim()
+    if (!cleanLabel) return ''
+    if (/^https?:\/\//iu.test(href)) return `[${cleanLabel}](${href})`
+    return cleanLabel
+  })
+  text = text
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/giu, (_m, inner: string) => `\`${decodeHtmlEntities(inner.replace(/<[^>]+>/gu, '')).trim()}\``)
+    .replace(/<(?:strong|b)[^>]*>([\s\S]*?)<\/(?:strong|b)>/giu, (_m, inner: string) => {
+      const cleaned = inner.replace(/\s+/gu, ' ').trim()
+      return cleaned ? `**${cleaned}**` : ''
+    })
+    .replace(/<(?:em|i)[^>]*>([\s\S]*?)<\/(?:em|i)>/giu, (_m, inner: string) => {
+      const cleaned = inner.replace(/\s+/gu, ' ').trim()
+      return cleaned ? `*${cleaned}*` : ''
+    })
+    .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/giu, (_m, level: string, inner: string) => {
+      const hashes = '#'.repeat(Math.min(6, Math.max(1, Number(level))))
+      return `\n${hashes} ${inner.replace(/\s+/gu, ' ').trim()}\n`
+    })
+    .replace(/<li[^>]*>/giu, '\n- ')
+    .replace(/<\/(?:li|p|div|tr|ul|ol)>/giu, '\n')
+    .replace(/<br\s*\/?>/giu, '\n')
+    .replace(/<[^>]+>/gu, '')
+  return decodeHtmlEntities(text)
     .split('\n')
     .map(line => line.replace(/[ \t]+/gu, ' ').trim())
     .filter(Boolean)
@@ -97,7 +140,7 @@ export function parseReadmeReleases(markdown: string): ReadonlyMap<string, { rea
     if (!version || entries.has(version)) continue
     const dateMatch = /^(\d{4}-\d{2}-\d{2})\b/u.exec(rawSummary)
     const headline = rawSummary.split(' · ').slice(2).join(' · ').trim()
-    const body = stripHtmlToPlainLines(match[2] ?? '')
+    const body = convertHtmlToMarkdown(match[2] ?? '')
     const summary = [headline, body].filter(Boolean).join('\n').trim()
     if (!summary) continue
     entries.set(version, {
@@ -137,8 +180,14 @@ interface MutableReleaseRecord {
 export async function fetchPluginReleaseCatalog(
   timeoutMs: number,
   fetcher: typeof fetch = publicDownload,
-  options?: { readonly packageRoot?: string; readonly triggerMirrorSync?: boolean },
+  options?: {
+    readonly packageRoot?: string
+    readonly triggerMirrorSync?: boolean
+    /** Only include prerelease/beta versions when explicitly opted in by the user. Defaults to false. */
+    readonly includeBeta?: boolean
+  },
 ): Promise<PluginReleaseCatalog> {
+  const includeBeta = options?.includeBeta === true
   const signal = AbortSignal.timeout(timeoutMs)
 
   const fetchGithub = async () => {
@@ -207,9 +256,11 @@ export async function fetchPluginReleaseCatalog(
     for (const item of githubResult.value) {
       const version = normalizePluginVersion(item.tag_name)
       if (!version) continue
+      const prerelease = Boolean(item.prerelease) || isPrereleaseVersion(version)
+      if (prerelease && !includeBeta) continue
       const notes = cleanReleaseNotes(item.body)
       upsert(version, {
-        prerelease: Boolean(item.prerelease) || isPrereleaseVersion(version),
+        prerelease,
         ...(item.published_at ? { publishedAt: item.published_at } : {}),
         ...(notes ? { summary: notes, summaryEn: notes } : {}),
         url: `${PLUGIN_REPOSITORY_URL}/releases/tag/v${version}`,
@@ -233,9 +284,11 @@ export async function fetchPluginReleaseCatalog(
     for (const rawVer of Object.keys(doc.versions)) {
       const version = normalizePluginVersion(rawVer)
       if (!version) continue
+      const prerelease = isPrereleaseVersion(version)
+      if (prerelease && !includeBeta) continue
       const publishedAt = doc.time?.[rawVer] ?? doc.time?.[version]
       upsert(version, {
-        prerelease: isPrereleaseVersion(version),
+        prerelease,
         ...(publishedAt ? { publishedAt } : {}),
         url: `${PLUGIN_REPOSITORY_URL}/releases/tag/v${version}`,
         source: 'npm',
@@ -245,13 +298,15 @@ export async function fetchPluginReleaseCatalog(
 
   // Fill in rich bilingual changelogs from bundled README.md / README.en.md when GitHub notes are absent.
   for (const [version, entry] of local.zh) {
+    const prerelease = isPrereleaseVersion(version)
+    if (prerelease && !includeBeta) continue
     const existing = records.get(version)
     if (existing) {
       if (!existing.summary) existing.summary = entry.summary
       if (!existing.publishedAt && entry.publishedAt) existing.publishedAt = entry.publishedAt
     } else {
       upsert(version, {
-        prerelease: isPrereleaseVersion(version),
+        prerelease,
         ...(entry.publishedAt ? { publishedAt: entry.publishedAt } : {}),
         summary: entry.summary,
         url: `${PLUGIN_REPOSITORY_URL}/releases/tag/v${version}`,
@@ -260,6 +315,7 @@ export async function fetchPluginReleaseCatalog(
     }
   }
   for (const [version, entry] of local.en) {
+    if (isPrereleaseVersion(version) && !includeBeta) continue
     const existing = records.get(version)
     if (existing && !existing.summaryEn) existing.summaryEn = entry.summary
   }
@@ -284,17 +340,20 @@ export async function fetchPluginReleaseCatalog(
     ? stableTag
     : highestStable
 
-  const betaTag = normalizePluginVersion(
-    npmDoc?.['dist-tags']?.beta
-    ?? npmDoc?.['dist-tags']?.next
-    ?? mirrorDoc?.['dist-tags']?.beta
-    ?? mirrorDoc?.['dist-tags']?.next
-    ?? '',
-  )
-  const highestBeta = releases.find(entry => entry.prerelease)?.version
-  const latestBeta = betaTag && isPrereleaseVersion(betaTag) && (!highestBeta || comparePluginVersions(betaTag, highestBeta) >= 0)
-    ? betaTag
-    : highestBeta
+  let latestBeta: string | undefined
+  if (includeBeta) {
+    const betaTag = normalizePluginVersion(
+      npmDoc?.['dist-tags']?.beta
+      ?? npmDoc?.['dist-tags']?.next
+      ?? mirrorDoc?.['dist-tags']?.beta
+      ?? mirrorDoc?.['dist-tags']?.next
+      ?? '',
+    )
+    const highestBeta = releases.find(entry => entry.prerelease)?.version
+    latestBeta = betaTag && isPrereleaseVersion(betaTag) && (!highestBeta || comparePluginVersions(betaTag, highestBeta) >= 0)
+      ? betaTag
+      : highestBeta
+  }
 
   // Build mirror sync status map for discovered releases if npmmirror answered.
   const mirrorSynced = mirrorDoc !== undefined
@@ -303,7 +362,8 @@ export async function fetchPluginReleaseCatalog(
 
   // Fire-and-forget npmmirror upstream sync if official npm already has a newer latest/beta not yet on npmmirror.
   if (options?.triggerMirrorSync !== false && npmDoc && mirrorDoc) {
-    const needsSync = [latestStable, latestBeta].some(ver => ver !== undefined && !mirrorVersions.has(ver))
+    const targets = includeBeta ? [latestStable, latestBeta] : [latestStable]
+    const needsSync = targets.some(ver => ver !== undefined && !mirrorVersions.has(ver))
     if (needsSync) {
       void fetcher(NPMMIRROR_SYNC_URL, {
         method: 'PUT',

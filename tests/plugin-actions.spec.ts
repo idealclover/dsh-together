@@ -117,21 +117,35 @@ describe('settings plugin actions & persistent self-update modal', () => {
     ])
   })
 
-  it('opens the modal with 3 channels (previous, stable default, beta) and relative changelogs', async () => {
+  it('hides beta by default and fetches beta releases only after manually enabling the Beta toggle', async () => {
     const older = '0.0.1'
     const stable = bumpMajor(1)
     const beta = `${bumpMajor(2)}-beta.1`
-    fetcher.mockResolvedValueOnce(catalogResponse({
-      latestStable: stable,
-      latestBeta: beta,
-      mirrorSynced: { [older]: true, [stable]: true, [beta]: false },
-      releases: [
-        { version: beta, tag: `v${beta}`, prerelease: true, summary: 'Beta 调试浮层', summaryEn: 'Beta debug modal', source: 'github' },
-        { version: stable, tag: `v${stable}`, prerelease: false, summary: '正式版性能提升', summaryEn: 'Stable speed boost', source: 'github' },
-        { version: PLUGIN_VERSION, tag: `v${PLUGIN_VERSION}`, prerelease: false, summary: '当前版本说明', summaryEn: 'Current release notes', source: 'github' },
-        { version: older, tag: `v${older}`, prerelease: false, summary: '历史旧版本', summaryEn: 'Older release', source: 'github' },
-      ],
-    }))
+    fetcher.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('includeBeta=1')) {
+        return catalogResponse({
+          latestStable: stable,
+          latestBeta: beta,
+          mirrorSynced: { [older]: true, [stable]: true, [beta]: false },
+          releases: [
+            { version: beta, tag: `v${beta}`, prerelease: true, summary: '### 测试版亮点\n- **Beta 调试浮层**与 `stream` 日志', summaryEn: 'Beta debug modal', source: 'github' },
+            { version: stable, tag: `v${stable}`, prerelease: false, summary: '### 正式版更新\n- **正式版性能提升**\n- 查看 [发布页](https://github.com/shkzhang/dsh-together/releases)', summaryEn: 'Stable speed boost', source: 'github' },
+            { version: PLUGIN_VERSION, tag: `v${PLUGIN_VERSION}`, prerelease: false, summary: '当前版本说明', summaryEn: 'Current release notes', source: 'github' },
+            { version: older, tag: `v${older}`, prerelease: false, summary: '历史旧版本', summaryEn: 'Older release', source: 'github' },
+          ],
+        })
+      }
+      return catalogResponse({
+        latestStable: stable,
+        mirrorSynced: { [older]: true, [stable]: true },
+        releases: [
+          { version: stable, tag: `v${stable}`, prerelease: false, summary: '### 正式版更新\n- **正式版性能提升**\n- 查看 [发布页](https://github.com/shkzhang/dsh-together/releases)', summaryEn: 'Stable speed boost', source: 'github' },
+          { version: PLUGIN_VERSION, tag: `v${PLUGIN_VERSION}`, prerelease: false, summary: '当前版本说明', summaryEn: 'Current release notes', source: 'github' },
+          { version: older, tag: `v${older}`, prerelease: false, summary: '历史旧版本', summaryEn: 'Older release', source: 'github' },
+        ],
+      })
+    })
 
     const loadExtensions = vi.fn(async () => ({
       manager: {
@@ -158,20 +172,23 @@ describe('settings plugin actions & persistent self-update modal', () => {
     await render(zh, loadExtensions)
     await openModal()
 
+    // Default open does NOT request beta versions
     expect(fetcher).toHaveBeenCalledWith(PLUGIN_RELEASES_ROUTE, expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }))
     const modal = overlay()!
     expect(modal).not.toBeNull()
 
     const prevCard = modal.querySelector<HTMLButtonElement>('[data-channel="previous"]')!
     const stableCard = modal.querySelector<HTMLButtonElement>('[data-channel="stable"]')!
-    const betaCard = modal.querySelector<HTMLButtonElement>('[data-channel="beta"]')!
+    expect(modal.querySelector('[data-channel="beta"]')).toBeNull()
 
     expect(prevCard.textContent).toContain(`v${older}`)
     expect(stableCard.textContent).toContain(`v${stable}`)
-    expect(betaCard.textContent).toContain(`v${beta}`)
-    // Latest stable is selected by default
+    // Latest stable is selected by default and renders Markdown
     expect(stableCard.getAttribute('aria-pressed')).toBe('true')
-    expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('正式版性能提升')
+    const changelog = modal.querySelector('[data-role="changelog"]')!
+    expect(changelog.querySelector('h5')?.textContent).toBe('正式版更新')
+    expect(changelog.querySelector('ul li strong')?.textContent).toBe('正式版性能提升')
+    expect(changelog.querySelector<HTMLAnchorElement>('a.together-su-md-link')?.href).toBe('https://github.com/shkzhang/dsh-together/releases')
     expect(modal.querySelector<HTMLSelectElement>('[data-role="registry-select"]')?.value).toBe(NPM_MIRROR_REGISTRY)
     expect(modal.querySelector('[data-role="apply-version"]')?.textContent).toBe(`更新到 v${stable}`)
 
@@ -182,12 +199,73 @@ describe('settings plugin actions & persistent self-update modal', () => {
     expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('当前版本说明')
     expect(modal.querySelector('[data-role="apply-version"]')?.textContent).toBe(`回退到 v${older}`)
 
-    // Switching to beta switches registry to official npm (since mirrorSynced[beta] is false) and shows beta notes
-    await act(async () => { modal.querySelector<HTMLButtonElement>('[data-channel="beta"]')!.click() })
-    expect(modal.querySelector('[data-channel="beta"]')?.getAttribute('aria-pressed')).toBe('true')
-    expect(modal.querySelector('[data-role="changelog"]')?.textContent).toContain('Beta 调试浮层')
+    // Manually enabling "获取测试版" fetches with includeBeta=1, displays & selects beta card, and switches registry
+    const betaToggle = modal.querySelector<HTMLInputElement>('[data-role="include-beta-toggle"]')!
+    expect(betaToggle.checked).toBe(false)
+    await act(async () => { betaToggle.click() })
+    await flush()
+
+    expect(fetcher).toHaveBeenCalledWith(`${PLUGIN_RELEASES_ROUTE}?includeBeta=1`, expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' }))
+    const betaCard = modal.querySelector<HTMLButtonElement>('[data-channel="beta"]')!
+    expect(betaCard).not.toBeNull()
+    expect(betaCard.textContent).toContain(`v${beta}`)
+    expect(betaCard.getAttribute('aria-pressed')).toBe('true')
+    expect(modal.querySelector('[data-role="changelog"] code')?.textContent).toBe('stream')
     expect(modal.querySelector<HTMLSelectElement>('[data-role="registry-select"]')?.value).toBe(OFFICIAL_NPM_REGISTRY)
     expect(modal.querySelector('[data-role="apply-version"]')?.textContent).toBe(`安装 Beta v${beta}`)
+
+    // Disabling "获取测试版" hides the beta card again and falls back to stable
+    const betaToggleAfter = modal.querySelector<HTMLInputElement>('[data-role="include-beta-toggle"]')!
+    expect(betaToggleAfter.checked).toBe(true)
+    await act(async () => { betaToggleAfter.click() })
+    await flush()
+
+    expect(modal.querySelector('[data-channel="beta"]')).toBeNull()
+    expect(modal.querySelector('[data-channel="stable"]')?.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('safely renders Markdown release notes (headings, lists, code blocks, quotes, tables) and blocks XSS links/tags', async () => {
+    const stable = bumpMajor(1)
+    const markdown = [
+      '## 功能新增',
+      '',
+      '1. 支持 **Markdown** 渲染与 `inline_code`',
+      '2. 屏蔽 [危险链接](javascript:alert(1)) 与 <script>alert(1)</script>',
+      '',
+      '> 引用说明：支持 *斜体* 与 ~~删除线~~',
+      '',
+      '| 模块 | 状态 |',
+      '| --- | --- |',
+      '| 更新弹窗 | 已优化 |',
+      '',
+      '```bash',
+      'pnpm test',
+      '```',
+    ].join('\n')
+
+    fetcher.mockResolvedValueOnce(catalogResponse({
+      latestStable: stable,
+      releases: [{ version: stable, tag: `v${stable}`, prerelease: false, summary: markdown, source: 'github' }],
+    }))
+
+    await render(zh)
+    await openModal()
+
+    const changelog = overlay()!.querySelector('[data-role="changelog"]')!
+    expect(changelog.querySelector('h4')?.textContent).toBe('功能新增')
+    expect(changelog.querySelectorAll('ol li')).toHaveLength(2)
+    expect(changelog.querySelector('strong')?.textContent).toBe('Markdown')
+    expect(changelog.querySelector('code.together-su-md-code')?.textContent).toBe('inline_code')
+    expect(changelog.querySelector('blockquote em')?.textContent).toBe('斜体')
+    expect(changelog.querySelector('blockquote del')?.textContent).toBe('删除线')
+    expect(changelog.querySelector('table th')?.textContent).toBe('模块')
+    expect(changelog.querySelector('table td')?.textContent).toBe('更新弹窗')
+    expect(changelog.querySelector('pre.together-su-md-pre code')?.textContent).toBe('pnpm test')
+    // No script tag or javascript: link created
+    expect(changelog.querySelector('script')).toBeNull()
+    expect([...changelog.querySelectorAll('a')].some(a => a.getAttribute('href')?.startsWith('javascript:'))).toBe(false)
+    expect(changelog.textContent).toContain('危险链接')
+    expect(changelog.textContent).toContain('<script>alert(1)</script>')
   })
 
   it('survives settings unmount (HMR unload), streams progress/logs, and supports cancel & emergency recovery', async () => {

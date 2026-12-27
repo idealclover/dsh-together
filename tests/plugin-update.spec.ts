@@ -160,7 +160,12 @@ describe('semver prerelease comparison & relative changelog', () => {
         throw new Error(`unexpected url ${url}`)
       })
 
-      const catalog = await fetchPluginReleaseCatalog(5000, fetcher, { packageRoot: dir, triggerMirrorSync: true })
+      const defaultCatalog = await fetchPluginReleaseCatalog(5000, fetcher, { packageRoot: dir, triggerMirrorSync: false })
+      expect(defaultCatalog.latestStable).toBe('0.1.26')
+      expect(defaultCatalog.latestBeta).toBeUndefined()
+      expect(defaultCatalog.releases.some(r => r.prerelease)).toBe(false)
+
+      const catalog = await fetchPluginReleaseCatalog(5000, fetcher, { packageRoot: dir, triggerMirrorSync: true, includeBeta: true })
       expect(catalog.latestStable).toBe('0.1.26')
       expect(catalog.latestBeta).toBe('0.1.27-beta.1')
       expect(catalog.mirrorSynced).toEqual({
@@ -176,6 +181,17 @@ describe('semver prerelease comparison & relative changelog', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('preserves Markdown emphasis, code, quotes, and links when parsing README release notes', () => {
+    const parsed = parseReadmeReleases(
+      '<details><summary>2026-12-24 · <code>v0.1.26</code> · 更新摘要</summary>'
+      + '<ul><li><strong>重点优化</strong>：支持 <code>pwsh</code>（<a href="https://github.com/shkzhang/dsh-together/pull/17">PR #17</a>）</li></ul>'
+      + '<blockquote><p>引用说明</p></blockquote></details>',
+    )
+    expect(parsed.get('0.1.26')?.summary).toBe(
+      '更新摘要\n- **重点优化**：支持 `pwsh`（[PR #17](https://github.com/shkzhang/dsh-together/pull/17)）\n> 引用说明',
+    )
   })
 
   it('degrades gracefully when GitHub fails and npm still responds', async () => {

@@ -259,12 +259,28 @@ it('builds 3 selectable channels (previous, stable default, beta) and supports s
     ],
   })))
 
-  const dialog = await loadSelfUpdateDialogData({
+  const stableOnly = await loadSelfUpdateDialogData({
     currentVersion: '0.1.25',
     loadExtensions: load,
     fetcher,
     storage,
   })
+  expect(stableOnly.includeBeta).toBe(false)
+  expect(fetcher).toHaveBeenLastCalledWith('/api/federated-harness/plugin-releases', expect.objectContaining({ cache: 'no-store' }))
+  expect(stableOnly.options.map(o => [o.channel, o.version, o.relation, o.registry])).toEqual([
+    ['previous', '0.1.24', 'downgrade', NPM_MIRROR_REGISTRY],
+    ['stable', '0.1.26', 'upgrade', NPM_MIRROR_REGISTRY],
+  ])
+
+  const dialog = await loadSelfUpdateDialogData({
+    currentVersion: '0.1.25',
+    includeBeta: true,
+    loadExtensions: load,
+    fetcher,
+    storage,
+  })
+  expect(dialog.includeBeta).toBe(true)
+  expect(fetcher).toHaveBeenLastCalledWith('/api/federated-harness/plugin-releases?includeBeta=1', expect.objectContaining({ cache: 'no-store' }))
   expect(dialog.defaultSelection).toBe('stable')
   expect(dialog.canSelfUpdate).toBe(true)
   expect(dialog.canDowngrade).toBe(true)

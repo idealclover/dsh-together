@@ -25,8 +25,10 @@ import {
   applySelfUpdate,
   exemptReleaseAgeBlockers,
   loadSelfUpdateDialogData,
+  readBetaChannelEnabled,
   recoverSelfBundle,
   syncInstalledExtensions,
+  writeBetaChannelEnabled,
   type Extension,
   type ExtensionActions,
   type Manager,
@@ -41,6 +43,7 @@ import {
   type SyncInstalledExtensionsResult,
   type VersionChannelKind,
 } from './extension-manager.ts'
+import { renderReleaseMarkdown } from './release-markdown.ts'
 
 const OVERLAY_GLOBAL_KEY = Symbol.for('dsh-together.self-update-overlay')
 const STYLE_ATTR = 'data-together-self-update-style'
@@ -75,6 +78,7 @@ type OverlayView =
       readonly registry: string | null
       readonly userPickedRegistry: boolean
       readonly syncExtensions: boolean
+      readonly refreshing?: boolean
     }
   | {
       readonly kind: 'running'
@@ -133,10 +137,11 @@ function ensureStyles(): void {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.56);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(6px);
   font-family: var(--dsw-font-family-sans, "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   color: var(--dsw-alias-label-primary, #1f2328);
+  -webkit-font-smoothing: antialiased;
 }
 .together-su-backdrop *,
 .together-su-backdrop *::before,
@@ -150,14 +155,14 @@ function ensureStyles(): void {
   font-family: inherit;
 }
 .together-su-dialog {
-  width: min(740px, 100%);
-  max-height: min(86vh, 760px);
+  width: min(760px, 100%);
+  max-height: min(88vh, 800px);
   display: flex;
   flex-direction: column;
   border-radius: 16px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
-  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base, #ffffff));
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1, #ffffff));
+  box-shadow: var(--dsw-elevation-prominent, 0 24px 60px rgba(0, 0, 0, 0.28));
   overflow: hidden;
 }
 .together-su-header {
@@ -165,8 +170,9 @@ function ensureStyles(): void {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.18));
+  background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1, #ffffff));
 }
 .together-su-title-wrap {
   display: flex;
@@ -178,19 +184,21 @@ function ensureStyles(): void {
 .together-su-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
-  line-height: 1.3;
+  font-weight: 500;
+  line-height: 1.35;
   color: var(--dsw-alias-label-primary, #1f2328);
 }
 .together-su-pill {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  line-height: 1.5;
-  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
+  line-height: 1.45;
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.12));
   color: var(--dsw-alias-label-secondary, #57606a);
 }
 .together-su-pill[data-tone="brand"] {
@@ -198,23 +206,43 @@ function ensureStyles(): void {
   color: var(--dsw-alias-brand-primary, #2563eb);
 }
 .together-su-pill[data-tone="warn"] {
-  background: rgba(245, 158, 11, 0.16);
-  color: #b45309;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 16%, transparent);
+  color: var(--dsw-alias-state-warn-label, #b45309);
 }
 .together-su-pill[data-tone="danger"] {
-  background: rgba(239, 68, 68, 0.15);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 15%, transparent);
   color: var(--dsw-alias-label-error, #dc2626);
 }
 .together-su-pill[data-tone="success"] {
-  background: rgba(16, 185, 129, 0.15);
-  color: #059669;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 15%, transparent);
+  color: var(--dsw-alias-state-success-primary, #059669);
 }
 .together-su-body {
   padding: 18px 20px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+  scrollbar-gutter: stable;
+}
+.together-su-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 180px;
+  padding: 28px 16px;
+  color: var(--dsw-alias-label-secondary, #57606a);
+  font-size: 13px;
+}
+.together-su-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.25));
+  border-top-color: var(--dsw-alias-brand-primary, #2563eb);
+  animation: together-su-spin 0.8s linear infinite;
 }
 .together-su-footer {
   display: flex;
@@ -222,9 +250,9 @@ function ensureStyles(): void {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 14px 20px;
-  border-top: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
-  background: var(--dsw-alias-bg-layer-2, transparent);
+  padding: 12px 20px;
+  border-top: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.18));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.03));
 }
 .together-su-footer-actions {
   display: flex;
@@ -239,10 +267,10 @@ function ensureStyles(): void {
   justify-content: center;
   gap: 6px;
   min-height: 32px;
-  padding: 0 14px;
+  padding: 0 13px;
   border-radius: 8px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
-  background: var(--dsw-alias-bg-layer-1, transparent);
+  background: var(--dsw-alias-bg-base, transparent);
   color: var(--dsw-alias-label-primary, #1f2328);
   font: inherit;
   font-size: 13px;
@@ -253,8 +281,12 @@ function ensureStyles(): void {
 .together-su-btn:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.1));
 }
+.together-su-btn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #2563eb);
+  outline-offset: 2px;
+}
 .together-su-btn:disabled {
-  opacity: 0.52;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 .together-su-btn[data-variant="primary"] {
@@ -275,87 +307,237 @@ function ensureStyles(): void {
   background: transparent;
   color: var(--dsw-alias-label-secondary, #57606a);
 }
+.together-su-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.together-su-section-heading {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #57606a);
+}
+.together-su-beta-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.04));
+  color: var(--dsw-alias-label-secondary, #57606a);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.together-su-beta-toggle:hover {
+  border-color: var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.36));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.08));
+}
+.together-su-beta-toggle[data-checked="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 10%, transparent);
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  flex: none;
+}
+.together-su-switch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.together-su-switch-track {
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.34));
+  position: relative;
+  transition: background-color 150ms ease;
+}
+.together-su-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: transform 150ms ease;
+}
+.together-su-switch input:checked + .together-su-switch-track {
+  background: var(--dsw-alias-brand-primary, #2563eb);
+}
+.together-su-switch input:checked + .together-su-switch-track::after {
+  transform: translateX(12px);
+}
+.together-su-switch input:focus-visible + .together-su-switch-track {
+  outline: 2px solid var(--dsw-alias-brand-primary, #2563eb);
+  outline-offset: 2px;
+}
+.together-su-beta-loading {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
 .together-su-channels {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
+.together-su-channels[data-columns="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 @media (max-width: 640px) {
-  .together-su-channels {
+  .together-su-channels,
+  .together-su-channels[data-columns="3"] {
     grid-template-columns: 1fr;
   }
 }
 .together-su-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 12px 14px;
+  align-items: stretch;
+  gap: 8px;
+  padding: 13px 14px;
   border-radius: 12px;
-  border: 1.5px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
   background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.04));
   color: inherit;
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 .together-su-card:hover:not(:disabled) {
-  border-color: var(--dsw-alias-brand-primary, #2563eb);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 65%, transparent);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.07));
+}
+.together-su-card:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #2563eb);
+  outline-offset: 2px;
 }
 .together-su-card[aria-pressed="true"] {
   border-color: var(--dsw-alias-brand-primary, #2563eb);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 8%, transparent);
-  box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary, #2563eb);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 45%, transparent);
 }
 .together-su-card:disabled {
   opacity: 0.56;
   cursor: not-allowed;
 }
+.together-su-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
 .together-su-card-label {
   font-size: 12px;
   font-weight: 500;
-  color: var(--dsw-alias-label-tertiary, #6e7781);
+  color: var(--dsw-alias-label-secondary, #57606a);
 }
 .together-su-card-version {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary, #1f2328);
   word-break: break-word;
 }
 .together-su-card-badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
-.together-su-card-meta {
+.together-su-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+.together-su-card-meta {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+.together-su-mirror-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--dsw-alias-state-success-primary, #059669);
+}
+.together-su-mirror-dot::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
 }
 .together-su-notes {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
   border-radius: 12px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
-  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.04));
-  max-height: 270px;
-  overflow-y: auto;
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.03));
+  overflow: hidden;
+}
+.together-su-notes-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.16));
+  background: var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.05));
+}
+.together-su-notes-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 .together-su-notes-title {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-notes-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  max-height: 310px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .together-su-note-entry {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-top: 8px;
+  gap: 8px;
+  padding-top: 12px;
   border-top: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.16));
 }
-.together-su-note-entry:first-of-type {
+.together-su-note-entry:first-child {
   padding-top: 0;
   border-top: 0;
 }
@@ -364,26 +546,157 @@ function ensureStyles(): void {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
+  flex-wrap: wrap;
 }
-.together-su-note-body {
+.together-su-note-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+.together-su-note-ver {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-note-empty {
   margin: 0;
-  white-space: pre-wrap;
-  font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
+  color: var(--dsw-alias-label-tertiary, #6e7781);
+}
+/* Markdown typography for rendered release notes */
+.together-su-md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.65;
   color: var(--dsw-alias-label-secondary, #4b5563);
   overflow-wrap: anywhere;
 }
+.together-su-md-p {
+  margin: 0;
+}
+.together-su-md-h {
+  margin: 6px 0 0;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-md-h:first-child {
+  margin-top: 0;
+}
+.together-su-md-h1,
+.together-su-md-h2 {
+  font-size: 14px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.14));
+}
+.together-su-md-h3 {
+  font-size: 13.5px;
+}
+.together-su-md-h4 {
+  font-size: 13px;
+}
+.together-su-md strong {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-md em {
+  font-style: italic;
+}
+.together-su-md del {
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+.together-su-md-ul,
+.together-su-md-ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.together-su-md-li > .together-su-md-ul,
+.together-su-md-li > .together-su-md-ol {
+  margin-top: 4px;
+}
+.together-su-md-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.18));
+  background: var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.1));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-md-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
+  background: var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.08));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-primary, #1f2328);
+  overflow-x: auto;
+  white-space: pre;
+}
+.together-su-md-quote {
+  margin: 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--dsw-alias-brand-primary, #2563eb);
+  border-radius: 0 6px 6px 0;
+  background: var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.06));
+  color: var(--dsw-alias-label-secondary, #57606a);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.together-su-md-hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.18));
+}
+.together-su-md-table-wrap {
+  overflow-x: auto;
+}
+.together-su-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.together-su-md-table th,
+.together-su-md-table td {
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
+  text-align: left;
+  vertical-align: top;
+}
+.together-su-md-table th {
+  font-weight: 500;
+  background: var(--dsw-alias-bg-layer-3, rgba(128, 128, 128, 0.08));
+  color: var(--dsw-alias-label-primary, #1f2328);
+}
+.together-su-md-link,
 .together-su-link {
   color: var(--dsw-alias-brand-primary, #2563eb);
   text-decoration: none;
   font-size: 12px;
   font-weight: 500;
 }
+.together-su-md-link {
+  font-size: inherit;
+}
+.together-su-md-link:hover,
 .together-su-link:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .together-su-registry {
   display: flex;
@@ -393,14 +706,18 @@ function ensureStyles(): void {
   color: var(--dsw-alias-label-secondary, #57606a);
 }
 .together-su-select {
-  height: 30px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 8px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
-  background: var(--dsw-alias-bg-layer-1, #ffffff);
+  background: var(--dsw-alias-bg-base, #ffffff);
   color: var(--dsw-alias-label-primary, #1f2328);
   font: inherit;
   font-size: 12px;
+}
+.together-su-select:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, #2563eb);
+  outline-offset: 1px;
 }
 .together-su-banner {
   padding: 12px 14px;
@@ -408,7 +725,7 @@ function ensureStyles(): void {
   font-size: 13px;
   line-height: 1.55;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
-  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.06));
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.05));
   overflow-wrap: anywhere;
 }
 .together-su-banner[data-tone="info"] {
@@ -416,16 +733,16 @@ function ensureStyles(): void {
   background: color-mix(in srgb, var(--dsw-alias-brand-primary, #2563eb) 8%, transparent);
 }
 .together-su-banner[data-tone="success"] {
-  border-color: rgba(16, 185, 129, 0.35);
-  background: rgba(16, 185, 129, 0.1);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 36%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 10%, transparent);
 }
 .together-su-banner[data-tone="warn"] {
-  border-color: rgba(245, 158, 11, 0.4);
-  background: rgba(245, 158, 11, 0.1);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 10%, transparent);
 }
 .together-su-banner[data-tone="danger"] {
-  border-color: rgba(239, 68, 68, 0.42);
-  background: rgba(239, 68, 68, 0.1);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 10%, transparent);
   color: var(--dsw-alias-label-error, #b91c1c);
 }
 .together-su-release-age {
@@ -435,7 +752,7 @@ function ensureStyles(): void {
 }
 .together-su-release-age-title {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dsw-alias-label-primary, #1f2328);
 }
 .together-su-blockers {
@@ -448,8 +765,8 @@ function ensureStyles(): void {
   align-items: center;
   padding: 2px 8px;
   border-radius: 6px;
-  border: 1px solid rgba(245, 158, 11, 0.42);
-  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 12%, transparent);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   line-height: 1.45;
@@ -469,7 +786,7 @@ function ensureStyles(): void {
 .together-su-steps {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -492,8 +809,8 @@ function ensureStyles(): void {
   color: var(--dsw-alias-label-secondary, #374151);
 }
 .together-su-step[data-state="warn"] {
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label, #b45309);
   font-weight: 500;
 }
 .together-su-dot {
@@ -508,8 +825,8 @@ function ensureStyles(): void {
   border: 1.5px solid currentColor;
 }
 .together-su-step[data-state="done"] .together-su-dot {
-  background: #10b981;
-  border-color: #10b981;
+  background: var(--dsw-alias-state-success-primary, #10b981);
+  border-color: var(--dsw-alias-state-success-primary, #10b981);
   color: #ffffff;
 }
 .together-su-step[data-state="active"] .together-su-dot {
@@ -578,7 +895,7 @@ function ensureStyles(): void {
   color: var(--dsw-alias-label-primary, #1f2328);
 }
 .together-su-sync-opt-note {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--dsw-alias-label-tertiary, #6e7781);
 }
@@ -600,7 +917,7 @@ function ensureStyles(): void {
   flex-wrap: wrap;
 }
 .together-su-sync-title {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dsw-alias-label-primary, #1f2328);
 }
 .together-su-sync-summary {
@@ -627,7 +944,7 @@ function ensureStyles(): void {
   color: var(--dsw-alias-label-error, #b91c1c);
 }
 .together-su-sync-row[data-tone="success"] {
-  color: #059669;
+  color: var(--dsw-alias-state-success-primary, #059669);
 }
 `
   let style = document.head.querySelector(`style[${STYLE_ATTR}]`) as HTMLStyleElement | null
@@ -814,6 +1131,7 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
   document.body.appendChild(backdrop)
 
   let view: OverlayView = { kind: 'loading' }
+  let includeBeta = readBetaChannelEnabled(options.storage)
   let closed = false
   let loadController: AbortController | undefined
   let disposeEvents: (() => void) | undefined
@@ -873,31 +1191,52 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     return entry.summary ?? entry.summaryEn
   }
 
-  async function refreshCatalog(): Promise<void> {
+  async function refreshCatalog(refreshOptions?: {
+    readonly keepSelectView?: boolean
+    readonly selectChannelAfterLoad?: VersionChannelKind
+  }): Promise<void> {
     if (closed) return
     loadController?.abort()
     const controller = new AbortController()
     loadController = controller
-    view = { kind: 'loading' }
+    const prevSelect = refreshOptions?.keepSelectView && view.kind === 'select' ? view : undefined
+    if (prevSelect) {
+      view = { ...prevSelect, refreshing: true }
+    } else {
+      view = { kind: 'loading' }
+    }
     render()
 
     try {
       const data = await loadSelfUpdateDialogData({
         currentVersion: options.currentVersion,
+        includeBeta,
         ...(options.loadExtensions ? { loadExtensions: options.loadExtensions } : {}),
         ...(options.fetcher ? { fetcher: options.fetcher } : {}),
         ...(options.storage ? { storage: options.storage } : {}),
         signal: controller.signal,
       })
       if (closed || controller.signal.aborted) return
-      const defaultOpt = getSelectedOption(data, data.defaultSelection)
+      const preferredChannel = refreshOptions?.selectChannelAfterLoad
+        ?? (prevSelect?.selectedChannel && getSelectedOption(data, prevSelect.selectedChannel)
+          ? prevSelect.selectedChannel
+          : undefined)
+      const nextChannel = preferredChannel && getSelectedOption(data, preferredChannel)
+        ? preferredChannel
+        : data.defaultSelection
+      const nextOpt = getSelectedOption(data, nextChannel)
       view = {
         kind: 'select',
         data,
-        ...(data.defaultSelection ? { selectedChannel: data.defaultSelection } : {}),
-        registry: defaultOpt?.registry ?? data.defaultRegistry,
-        userPickedRegistry: false,
-        syncExtensions: (data.installedRegistryExtensions?.length ?? 0) > 0,
+        ...(nextChannel ? { selectedChannel: nextChannel } : {}),
+        registry: prevSelect?.userPickedRegistry
+          ? prevSelect.registry
+          : (nextOpt?.registry ?? data.defaultRegistry),
+        userPickedRegistry: Boolean(prevSelect?.userPickedRegistry),
+        syncExtensions: prevSelect
+          ? prevSelect.syncExtensions
+          : (data.installedRegistryExtensions?.length ?? 0) > 0,
+        refreshing: false,
       }
       render()
     } catch (error) {
@@ -1225,9 +1564,10 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
     if (view.kind === 'loading') {
       dialog.appendChild(renderHeader(options.currentVersion, true))
       const body = el('div', 'together-su-body')
-      const status = el('div', 'together-su-banner', t('settings.plugin.modal.loading'))
-      status.setAttribute('role', 'status')
-      body.appendChild(status)
+      const loading = el('div', 'together-su-loading')
+      loading.setAttribute('role', 'status')
+      loading.append(el('span', 'together-su-spinner'), el('span', undefined, t('settings.plugin.modal.loading')))
+      body.appendChild(loading)
       dialog.appendChild(body)
       return
     }
@@ -1279,9 +1619,51 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         body.appendChild(notice)
       }
 
-      // 3 channel cards: previous (rollback), stable (default), beta.
+      // Section header: version heading + manual opt-in switch for Beta releases.
+      const sectionBar = el('div', 'together-su-section-bar')
+      sectionBar.appendChild(el('span', 'together-su-section-heading', t('settings.plugin.modal.versionsHeading')))
+
+      const betaToggle = el('label', 'together-su-beta-toggle')
+      betaToggle.dataset.checked = String(includeBeta)
+      betaToggle.title = t('settings.plugin.modal.betaToggle.hint')
+      const switchWrap = el('span', 'together-su-switch')
+      const betaInput = document.createElement('input')
+      betaInput.type = 'checkbox'
+      betaInput.checked = includeBeta
+      betaInput.setAttribute('role', 'switch')
+      betaInput.setAttribute('aria-checked', String(includeBeta))
+      betaInput.dataset.role = 'include-beta-toggle'
+      betaInput.addEventListener('change', () => {
+        if (view.kind !== 'select') return
+        const nextIncludeBeta = betaInput.checked
+        includeBeta = nextIncludeBeta
+        writeBetaChannelEnabled(nextIncludeBeta, options.storage)
+        const nextTargetChannel = nextIncludeBeta
+          ? 'beta'
+          : (view.selectedChannel === 'beta' ? 'stable' : view.selectedChannel)
+        void refreshCatalog({
+          keepSelectView: true,
+          ...(nextTargetChannel ? { selectChannelAfterLoad: nextTargetChannel } : {}),
+        })
+      })
+      const switchTrack = el('span', 'together-su-switch-track')
+      switchWrap.append(betaInput, switchTrack)
+      betaToggle.append(
+        switchWrap,
+        el('span', undefined, t('settings.plugin.modal.betaToggle.label')),
+      )
+      if (selectView.refreshing) {
+        betaToggle.appendChild(el('span', 'together-su-beta-loading', t('settings.plugin.modal.betaToggle.loading')))
+      }
+      sectionBar.appendChild(betaToggle)
+      body.appendChild(sectionBar)
+
+      // Channel cards: stable + previous by default; include beta card only when manually enabled.
+      const orderedChannels: readonly VersionChannelKind[] = includeBeta
+        ? ['stable', 'beta', 'previous']
+        : ['stable', 'previous']
       const channelsGrid = el('div', 'together-su-channels')
-      const orderedChannels: readonly VersionChannelKind[] = ['previous', 'stable', 'beta']
+      channelsGrid.dataset.columns = String(orderedChannels.length)
       for (const channel of orderedChannels) {
         const option = getSelectedOption(data, channel)
         const card = el('button', 'together-su-card')
@@ -1289,21 +1671,23 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
         card.dataset.channel = channel
         card.setAttribute('aria-pressed', String(option !== undefined && selectView.selectedChannel === channel))
 
-        const label = el('span', 'together-su-card-label', t(`settings.plugin.modal.channel.${channel}`))
-        card.appendChild(label)
+        const cardTop = el('div', 'together-su-card-top')
+        cardTop.appendChild(el('span', 'together-su-card-label', t(`settings.plugin.modal.channel.${channel}`)))
+        if (option) {
+          const relationBadge = el('span', 'together-su-pill', t(`settings.plugin.modal.badge.${option.relation}`))
+          if (option.relation === 'upgrade') relationBadge.dataset.tone = 'brand'
+          else if (option.relation === 'downgrade') relationBadge.dataset.tone = 'warn'
+          cardTop.appendChild(relationBadge)
+        }
+        card.appendChild(cardTop)
 
         if (!option) {
           card.disabled = true
           card.appendChild(el('span', 'together-su-card-meta', t(`settings.plugin.modal.empty.${channel}`)))
         } else {
           card.appendChild(el('span', 'together-su-card-version', `v${option.version}`))
+
           const badges = el('div', 'together-su-card-badges')
-
-          const relationBadge = el('span', 'together-su-pill', t(`settings.plugin.modal.badge.${option.relation}`))
-          if (option.relation === 'upgrade') relationBadge.dataset.tone = 'brand'
-          else if (option.relation === 'downgrade') relationBadge.dataset.tone = 'warn'
-          badges.appendChild(relationBadge)
-
           if (option.fromHistory) {
             badges.appendChild(el('span', 'together-su-pill', t('settings.plugin.modal.badge.history')))
           }
@@ -1312,21 +1696,23 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
             betaBadge.dataset.tone = 'warn'
             badges.appendChild(betaBadge)
           }
-          if (option.mirrorSynced) {
-            const mirrorBadge = el('span', 'together-su-pill', t('settings.plugin.modal.badge.mirrorReady'))
-            mirrorBadge.dataset.tone = 'success'
-            badges.appendChild(mirrorBadge)
-          }
           if (option.incompatible) {
             const incBadge = el('span', 'together-su-pill', t('settings.plugin.modal.badge.incompatible'))
             incBadge.dataset.tone = 'danger'
             badges.appendChild(incBadge)
           }
-          card.appendChild(badges)
+          if (badges.childElementCount > 0) {
+            card.appendChild(badges)
+          }
 
           const date = formatDate(option.publishedAt)
-          if (date) {
-            card.appendChild(el('span', 'together-su-card-meta', date))
+          if (date || option.mirrorSynced) {
+            const cardFoot = el('div', 'together-su-card-foot')
+            cardFoot.appendChild(el('span', undefined, date ?? ''))
+            if (option.mirrorSynced) {
+              cardFoot.appendChild(el('span', 'together-su-mirror-dot', t('settings.plugin.modal.badge.mirrorReady')))
+            }
+            card.appendChild(cardFoot)
           }
 
           card.addEventListener('click', () => {
@@ -1343,33 +1729,52 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       }
       body.appendChild(channelsGrid)
 
-      // Relative changelog panel for the selected version.
+      // Relative changelog panel rendered as structured Markdown.
       if (selected) {
         const summary = summarizeChangelogBetween(data.currentVersion, selected.version, data.catalog.releases)
         const notesBox = el('div', 'together-su-notes')
         notesBox.dataset.role = 'changelog'
 
+        const notesBar = el('div', 'together-su-notes-bar')
+        const notesTitleWrap = el('div', 'together-su-notes-title-wrap')
         const headingText = summary.direction === 'upgrade'
           ? t('settings.plugin.modal.notes.upgrade', { from: summary.from, to: summary.to, count: summary.entries.length })
           : summary.direction === 'downgrade'
             ? t('settings.plugin.modal.notes.downgrade', { from: summary.from, to: summary.to, count: summary.entries.length })
             : t('settings.plugin.modal.notes.same', { version: summary.from })
-        notesBox.appendChild(el('div', 'together-su-notes-title', headingText))
+        notesTitleWrap.appendChild(el('span', 'together-su-notes-title', headingText))
+        notesBar.appendChild(notesTitleWrap)
+        if (summary.entries.length > 0) {
+          notesBar.appendChild(el('span', 'together-su-pill', t('settings.plugin.modal.notes.count', { count: summary.entries.length })))
+        }
+        notesBox.appendChild(notesBar)
 
+        const notesScroll = el('div', 'together-su-notes-scroll')
         if (summary.entries.length === 0) {
-          notesBox.appendChild(el('p', 'together-su-note-body', t('settings.plugin.modal.notes.empty')))
+          notesScroll.appendChild(el('p', 'together-su-note-empty', t('settings.plugin.modal.notes.empty')))
           const releasesLink = el('a', 'together-su-link', t('settings.plugin.release'))
           releasesLink.href = `${PLUGIN_REPOSITORY_URL}/releases`
           releasesLink.target = '_blank'
           releasesLink.rel = 'noopener noreferrer'
-          notesBox.appendChild(releasesLink)
+          notesScroll.appendChild(releasesLink)
         } else {
           for (const entry of summary.entries) {
             const item = el('div', 'together-su-note-entry')
             const head = el('div', 'together-su-note-head')
-            const left = el('span', undefined, `v${entry.version}${formatDate(entry.publishedAt) ? ` · ${formatDate(entry.publishedAt)}` : ''}`)
-            head.appendChild(left)
-            const link = el('a', 'together-su-link', entry.tag)
+            const meta = el('div', 'together-su-note-meta')
+            meta.appendChild(el('span', 'together-su-note-ver', `v${entry.version}`))
+            if (entry.prerelease) {
+              const pill = el('span', 'together-su-pill', t('settings.plugin.modal.badge.beta'))
+              pill.dataset.tone = 'warn'
+              meta.appendChild(pill)
+            }
+            const pubDate = formatDate(entry.publishedAt)
+            if (pubDate) {
+              meta.appendChild(el('span', undefined, pubDate))
+            }
+            head.appendChild(meta)
+
+            const link = el('a', 'together-su-link', `${t('settings.plugin.modal.notes.github')} (${entry.tag})`)
             link.href = entry.url ?? `${PLUGIN_REPOSITORY_URL}/releases/tag/${entry.tag}`
             link.target = '_blank'
             link.rel = 'noopener noreferrer'
@@ -1377,10 +1782,15 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
             item.appendChild(head)
 
             const text = entrySummaryText(entry)
-            item.appendChild(el('pre', 'together-su-note-body', text || t('settings.plugin.modal.notes.empty')))
-            notesBox.appendChild(item)
+            if (text && text.trim()) {
+              item.appendChild(renderReleaseMarkdown(text))
+            } else {
+              item.appendChild(el('p', 'together-su-note-empty', t('settings.plugin.modal.notes.empty')))
+            }
+            notesScroll.appendChild(item)
           }
         }
+        notesBox.appendChild(notesScroll)
         body.appendChild(notesBox)
       }
 
@@ -1442,9 +1852,10 @@ export function openSelfUpdateOverlay(options: OpenSelfUpdateOverlayOptions): Se
       }
 
       const actions = el('div', 'together-su-footer-actions')
-      const refreshBtn = el('button', 'together-su-btn', t('settings.plugin.modal.retry'))
+      const refreshBtn = el('button', 'together-su-btn', t('settings.plugin.modal.refresh'))
       refreshBtn.type = 'button'
-      refreshBtn.addEventListener('click', () => { void refreshCatalog() })
+      refreshBtn.disabled = Boolean(selectView.refreshing)
+      refreshBtn.addEventListener('click', () => { void refreshCatalog({ keepSelectView: true }) })
       actions.appendChild(refreshBtn)
 
       if (selected && data.canSelfUpdate) {

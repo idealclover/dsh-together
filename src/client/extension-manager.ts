@@ -69,6 +69,7 @@ const npmRegistry = OFFICIAL_NPM_REGISTRY
 const npmMirror = NPM_MIRROR_REGISTRY
 
 const VERSION_HISTORY_STORAGE_KEY = 'dsh-together:version-history'
+const BETA_CHANNEL_STORAGE_KEY = 'dsh-together:include-beta-updates'
 
 export interface Bundle {
   name: string; enabled: boolean; version?: string; source?: string; update?: 'registry' | 'git'
@@ -822,6 +823,31 @@ function safeLocalStorage(): Storage | undefined {
   catch { return undefined }
 }
 
+/** Read whether the user explicitly opted into fetching Beta / prerelease updates. Defaults to `false`. */
+export function readBetaChannelEnabled(
+  storage: Pick<Storage, 'getItem'> | undefined = safeLocalStorage(),
+): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(BETA_CHANNEL_STORAGE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Persist the user's explicit opt-in preference for fetching Beta / prerelease updates. */
+export function writeBetaChannelEnabled(
+  enabled: boolean,
+  storage: Pick<Storage, 'setItem'> | undefined = safeLocalStorage(),
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(BETA_CHANNEL_STORAGE_KEY, enabled ? 'true' : 'false')
+  } catch {
+    // Ignore private-mode / quota storage failures.
+  }
+}
+
 /** Pick the fastest registry that already has `targetVersion` available. */
 export function pickSmartRegistry(
   targetVersion: string,
@@ -863,6 +889,7 @@ export interface SelfUpdateDialogData {
   readonly unsupportedReason?: 'non-registry' | 'unavailable'
   readonly bundleSource?: string
   readonly defaultRegistry: string | null
+  readonly includeBeta: boolean
   readonly catalog: PluginReleaseCatalog
   readonly options: readonly SelectableVersionOption[]
   readonly defaultSelection?: VersionChannelKind
@@ -928,18 +955,21 @@ export async function checkSelfUpdate(
  */
 export async function loadSelfUpdateDialogData(params: {
   readonly currentVersion: string
+  readonly includeBeta?: boolean
   readonly loadExtensions?: ExtensionActions['loadExtensions']
   readonly fetcher?: typeof fetch
   readonly signal?: AbortSignal
   readonly storage?: Pick<Storage, 'getItem' | 'setItem'>
 }): Promise<SelfUpdateDialogData> {
   const currentVersion = normalizePluginVersion(params.currentVersion) ?? params.currentVersion
+  const includeBeta = params.includeBeta === true
   const fetcher = params.fetcher ?? fetch
   const recordedPrevious = readPreviousVersion(currentVersion, params.storage)
+  const releasesUrl = includeBeta ? `${PLUGIN_RELEASES_ROUTE}?includeBeta=1` : PLUGIN_RELEASES_ROUTE
 
   const [catalogResult, hostResult] = await Promise.allSettled([
     (async () => {
-      const response = await fetcher(PLUGIN_RELEASES_ROUTE, {
+      const response = await fetcher(releasesUrl, {
         ...(params.signal ? { signal: params.signal } : {}),
         cache: 'no-store',
         credentials: 'same-origin',
@@ -1006,11 +1036,16 @@ export async function loadSelfUpdateDialogData(params: {
     ?? catalog.releases.find(entry => !entry.prerelease)?.version
   const latestStable = pickHighestVersion(hostLatestStable, catalogLatestStable, isPrereleaseVersion(currentVersion) ? undefined : currentVersion)
 
-  // Resolve latest beta/prerelease version from host + catalog.
-  const hostLatestBeta = hostVersionList?.versions.find(v => v.bundle && v.prerelease && !v.incompatible && v.deprecated === undefined)?.version
-  const catalogLatestBeta = catalog.latestBeta
-    ?? catalog.releases.find(entry => entry.prerelease)?.version
-  const latestBeta = pickHighestVersion(hostLatestBeta, catalogLatestBeta, isPrereleaseVersion(currentVersion) ? currentVersion : undefined)
+  // Resolve latest beta/prerelease version only when the user explicitly opted into beta updates.
+  const hostLatestBeta = includeBeta
+    ? hostVersionList?.versions.find(v => v.bundle && v.prerelease && !v.incompatible && v.deprecated === undefined)?.version
+    : undefined
+  const catalogLatestBeta = includeBeta
+    ? (catalog.latestBeta ?? catalog.releases.find(entry => entry.prerelease)?.version)
+    : undefined
+  const latestBeta = includeBeta
+    ? pickHighestVersion(hostLatestBeta, catalogLatestBeta, isPrereleaseVersion(currentVersion) ? currentVersion : undefined)
+    : undefined
 
   // Resolve previous/rollback version: recorded history first, else highest stable strictly older than currentVersion.
   const fallbackPrevious = catalog.releases.find(entry =>
@@ -1047,7 +1082,7 @@ export async function loadSelfUpdateDialogData(params: {
   const options: SelectableVersionOption[] = []
   if (previousVersion) options.push(makeOption('previous', previousVersion, previousVersion === recordedPrevious))
   if (latestStable) options.push(makeOption('stable', latestStable))
-  if (latestBeta) options.push(makeOption('beta', latestBeta))
+  if (includeBeta && latestBeta) options.push(makeOption('beta', latestBeta))
 
   const defaultSelection: VersionChannelKind | undefined =
     options.some(o => o.channel === 'stable') ? 'stable' : options[0]?.channel
@@ -1071,6 +1106,7 @@ export async function loadSelfUpdateDialogData(params: {
     ...(unsupportedReason ? { unsupportedReason } : {}),
     ...(selfBundle?.source ? { bundleSource: selfBundle.source } : {}),
     defaultRegistry,
+    includeBeta,
     catalog,
     options,
     ...(defaultSelection ? { defaultSelection } : {}),
