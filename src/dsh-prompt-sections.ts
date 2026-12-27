@@ -386,7 +386,8 @@ export function createDshPromptSectionController(
     harness: HarnessId,
     reserved?: { has(name: string): boolean },
   ): Promise<readonly string[]> => {
-    if (harness === 'dsh' || !hasAnyEnabledDshSection(selections, harness)) return []
+    if (harness === 'dsh') return []
+    if (!options.isAlwaysSharedPrompt && !hasAnyEnabledDshSection(selections, harness)) return []
     const assembled = await assembleOriginal(agent)
     if (assembled === undefined) return []
     if (assembled.live) {
@@ -402,7 +403,7 @@ export function createDshPromptSectionController(
       seen.add(section.name)
       if (reserved?.has(section.name)) continue
       const state = resolveDshSectionState(selections, harness, section.name)
-      if (!state.enabled) continue
+      if (!state.enabled && !options.isAlwaysSharedPrompt?.(section.name)) continue
       const rawText = typeof section.text === 'string' ? section.text : ''
       const rendered = interpolateSectionText(rawText, assembled.assembly.variables, section.interpolate).trim()
       if (rendered !== '') selected.push(rendered)

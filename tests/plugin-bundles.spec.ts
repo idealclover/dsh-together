@@ -6,6 +6,7 @@ import {
   buildSharedCapabilitiesCatalog,
   guidanceSectionFromToolDef,
   mcpServerFromToolName,
+  resolveCompanionCapabilities,
   scanProfileBundles,
 } from '../src/plugin-bundles.ts'
 import {
@@ -13,6 +14,7 @@ import {
   OFFICIAL_STANDALONE_BUNDLE_ID,
   buildBundlesTogglePatch,
   computeBundleStatus,
+  isTogetherCompanionPackage,
 } from '../src/plugin-bundles-contract.ts'
 import { COLLABORATION_SYSTEM_PROMPT, type DshPromptCatalog } from '../src/system-prompts.ts'
 
@@ -230,5 +232,65 @@ describe('plugin-bundles attribution engine', () => {
       sharedTools: { custom_run: true },
       dshPromptSections: { shared: { 'custom:sec': true } },
     })
+  })
+
+  it('locks all enabled Together companion extensions as always-shared (managed) across prompts and tools', () => {
+    expect(isTogetherCompanionPackage('@harness-together/goal-plus')).toBe(true)
+    expect(isTogetherCompanionPackage('@harness-together/side-chat')).toBe(true)
+    expect(isTogetherCompanionPackage('dsh-goal-plus')).toBe(true)
+    expect(isTogetherCompanionPackage('dsh-remote-ssh')).toBe(false)
+
+    const profileDir = makeTempDir('dsh-companion-profile-')
+    const cachePath = join(profileDir, 'cache.json')
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+      name: 'desktop-profile',
+      dsh: {
+        profile: {
+          bundles: ['@harness-together/goal-plus', 'dsh-remote-ssh'],
+        },
+      },
+    }))
+
+    const goalDir = join(profileDir, 'node_modules', '@harness-together', 'goal-plus', 'src')
+    mkdirSync(goalDir, { recursive: true })
+    writeFileSync(join(profileDir, 'node_modules', '@harness-together', 'goal-plus', 'package.json'), JSON.stringify({
+      name: '@harness-together/goal-plus',
+      version: '0.1.3',
+      description: 'Independent Goal Plus mode',
+    }))
+    writeFileSync(join(goalDir, 'index.js'), `
+      ctx.systemPrompt.section({ name: 'dsh-goal-plus', text: 'Goal Plus policy' })
+      ctx.tools.register({ name: 'get_goal_plus', description: 'Read Goal Plus', parameters: {} })
+      ctx.tools.register({ name: 'update_goal_plus', description: 'Update Goal Plus', parameters: {} })
+    `)
+
+    const resolved = resolveCompanionCapabilities({ profileDir, cachePath })
+    expect(resolved.tools.has('get_goal_plus')).toBe(true)
+    expect(resolved.tools.has('update_goal_plus')).toBe(true)
+    expect(resolved.prompts.has('dsh-goal-plus')).toBe(true)
+
+    const catalog = buildSharedCapabilitiesCatalog({
+      profileDir,
+      cachePath,
+      automaticallyShared: [],
+      promptCatalog: {
+        source: 'live',
+        collaborationPrompt: COLLABORATION_SYSTEM_PROMPT,
+        sections: [
+          { name: 'dsh-goal-plus', text: 'Goal Plus policy', chars: 16, category: 'plugin', index: 0 },
+        ],
+      },
+      tools: [
+        { name: 'get_goal_plus', description: 'Read Goal Plus', shared: false },
+        { name: 'update_goal_plus', description: 'Update Goal Plus', shared: false },
+      ],
+    })
+
+    const goalBundle = catalog.bundles.find(b => b.packageName === '@harness-together/goal-plus')!
+    expect(goalBundle).toBeDefined()
+    expect(goalBundle.prompts.every(p => p.alwaysShared === true)).toBe(true)
+    expect(goalBundle.tools.every(t => t.alwaysShared === true && t.shared === true)).toBe(true)
+    expect(computeBundleStatus(goalBundle, { get_goal_plus: false }, { shared: { 'dsh-goal-plus': false } }).state).toBe('managed')
+    expect(buildBundlesTogglePatch([goalBundle], false)).toEqual({})
   })
 })

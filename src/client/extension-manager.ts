@@ -45,6 +45,7 @@ export type Extension = typeof extensions[number]
 type Reply<T> = Promise<{ ok: true; value: T } | { ok: false; error: { message: string } }>
 const published = {
   'dsh-orbit': '@harness-together/orbit',
+  'dsh-cc-switch': '@harness-together/cc-switch',
   'dsh-side-chat': '@harness-together/side-chat',
   'dsh-smart-titles': '@harness-together/smart-titles',
   'dsh-goal-plus': '@harness-together/goal-plus',
@@ -60,7 +61,7 @@ export function publishedPackageName(name: Extension): string {
 
 /** Return whether a curated extension is gated behind the Experimental features switch. */
 export function isExperimentalExtension(name: Extension): boolean {
-  return name === 'dsh-orbit'
+  return name === 'dsh-orbit' || name === 'dsh-cc-switch'
 }
 
 export const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/'
@@ -71,8 +72,18 @@ const npmMirror = NPM_MIRROR_REGISTRY
 const VERSION_HISTORY_STORAGE_KEY = 'dsh-together:version-history'
 const BETA_CHANNEL_STORAGE_KEY = 'dsh-together:include-beta-updates'
 
+export type LocalizedText = string | Readonly<Record<string, string>>
+
+export interface BundleLocalizedMeta {
+  readonly title?: LocalizedText
+  readonly description?: LocalizedText
+  readonly icon?: string
+  readonly error?: string
+}
+
 export interface Bundle {
   name: string; enabled: boolean; version?: string; source?: string; update?: 'registry' | 'git'
+  description?: string; meta?: BundleLocalizedMeta
   readOnlyReason?: string; error?: { code: string; diagnostic?: string }
 }
 export interface Change {
@@ -132,6 +143,7 @@ export interface Manager {
 interface Inventory { list(): Reply<{ managementAvailable: boolean }> }
 export interface ExtensionActions {
   loadExtensions?: () => Promise<{ manager: Manager; bundles: Bundle[] }>
+  resolveLocalizedText?: (text: LocalizedText) => string
   subscribePluginEvents?: SubscribePluginManagerEvents
   openPlugins?: () => void
   openPluginBundle?: (packageName: string) => void

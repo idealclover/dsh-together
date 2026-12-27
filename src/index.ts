@@ -115,7 +115,8 @@ export {
   type SyntheticToolCardPresentation,
 } from './synthetic-projector.ts'
 export { createTogetherResponsesApi } from './responses-api.ts'
-export { type SharedBundleRegistration } from './plugin-bundles.ts'
+import { resolveCompanionCapabilities, type SharedBundleRegistration } from './plugin-bundles.ts'
+export type { SharedBundleRegistration }
 export {
   SHARED_CAPABILITIES_CATALOG_ROUTE,
   type CapabilityAttributionSource,
@@ -813,7 +814,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     readSettings: () => readRemoteBridgeSettings(),
   })
   ctx.effect(() => () => { promptSections.dispose() }, 'federated-harness: dsh prompt sections controller')
-  const runtime = new FederatedHarnessRuntime(ctx, {
+  const pluginScanCachePath = join(notesRoot, 'plugin-bundle-scan-cache.json')
+  const resolveHostProfileDir = () => resolveActiveProfileDir({
+    ctx,
+    moduleFilePath: fileURLToPath(import.meta.url),
+  })?.dir
+  const runtime: FederatedHarnessRuntime = new FederatedHarnessRuntime(ctx, {
     handoffRoot: resolved.handoffRoot,
     newConversationDefaults,
     maxHistoryMessages: resolved.maxHistoryMessages,
@@ -840,6 +846,14 @@ export function apply(ctx: Context, config: Config = {}): void {
     localHarnesses,
     catalog,
     collectDshSections: (agent, selections, harness, reserved) => promptSections.collectSelectedSectionsForHarness(agent, selections, harness, reserved),
+    resolveCompanionCapabilities: () => {
+      const profileDir = resolveHostProfileDir()
+      return resolveCompanionCapabilities({
+        ...(profileDir === undefined ? {} : { profileDir }),
+        cachePath: pluginScanCachePath,
+        explicitBundles: runtime.listSharedBundles(),
+      })
+    },
   })
   const modelInsights = createModelInsightStore({ root: notesRoot, refreshHours: resolved.modelInsightsRefreshHours,
     fetch: network.fetcher, onError: error => ctx.logger.debug('Together model information update: %s', error) })

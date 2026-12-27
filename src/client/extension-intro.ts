@@ -78,6 +78,41 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
         },
       ],
     },
+    'dsh-cc-switch': {
+      tagline: '在 DSH 内原生管理全部 19 个 AI 编程工具的供应商、账号额度、MCP、Skills 与用量',
+      summary: '内置 **CC Switch** 工作台与顶部快捷切换弹窗，直接共享 `~/.cc-switch/` 数据目录（严格锁定 Schema v31 兼容边界），支持多引擎一键切换供应商/官方账号、查看实时订阅额度、管理代理/路由模式以及与 **Harness Together** 联动刷新模型目录。',
+      badges: ['实验性扩展', '19 个工具统一管理', '实时额度与直连/路由切换', '基于 farion1231/cc-switch'],
+      blocks: [
+        { kind: 'heading', text: '核心特性' },
+        {
+          kind: 'highlights',
+          items: [
+            {
+              title: '顶部快捷切换 + 完整工作台',
+              description: '在 DSH 内一键切换 Codex、Claude Code、Antigravity、OpenCode 等 19 个应用的供应商与官方账号，无需跳出界面或依赖托盘点击。',
+            },
+            {
+              title: '实时额度观测与授权中心',
+              description: '支持 Antigravity、Codex、Claude、Copilot、Kimi 等官方登录管理与额度条展示，切号后自动刷新实时余量。',
+            },
+            {
+              title: '与 Together 深度联动',
+              description: '自动聚焦 Together 已启用的引擎；切换供应商、编辑配置或恢复快照后自动通知 Together 刷新模型与渠道倍率，并共享账号切换互斥锁。',
+            },
+            {
+              title: '跨平台按需轻量分发',
+              description: '主包仅约 700 KB，安装时通过平台子包仅下载当前系统（macOS Apple Silicon / Intel、Windows x64）对应的压缩原生核心。',
+            },
+          ],
+        },
+        {
+          kind: 'callout',
+          tone: 'info',
+          title: '开源致谢',
+          text: '本扩展基于开源项目 **farion1231/cc-switch**（v4.0.52 · MIT License）构建，诚挚致谢原作者 **Jason Young**（`https://github.com/farion1231/cc-switch`）及上游社区贡献者。',
+        },
+      ],
+    },
     'dsh-intelligent-ui': {
       tagline: '在回答中直接查看图表、操作交互控件',
       summary: '渲染模型写出的图形和交互界面。阅读内联图形不需要配置额外模型。',
@@ -372,6 +407,41 @@ const DOCS: Record<IntroLocale, Record<Extension, Omit<ExtensionIntroDoc, 'name'
           tone: 'tip',
           title: 'Automatic multi-Harness upgrade with Together',
           text: 'Orbit runs standalone with native DSH models and automatically upgrades via `togetherHost` / `togetherClient` when **Harness Together** is enabled, unlocking external Harnesses, model insights, and quota-aware routing.',
+        },
+      ],
+    },
+    'dsh-cc-switch': {
+      tagline: 'Manage providers, account quotas, MCP, skills, and usage across 19 AI coding tools inside DSH',
+      summary: 'Embeds a native **CC Switch** workspace and quick-switch popup sharing `~/.cc-switch/` (strict Schema v31 compatibility guard). Switch providers and official accounts, monitor live quotas, configure direct/proxy routing, and sync seamlessly with **Harness Together**.',
+      badges: ['Experimental', '19 Apps Supported', 'Live Quotas & Routing', 'Powered by farion1231/cc-switch'],
+      blocks: [
+        { kind: 'heading', text: 'Key capabilities' },
+        {
+          kind: 'highlights',
+          items: [
+            {
+              title: 'Quick switcher & full workspace',
+              description: 'Switch providers and official logins across Codex, Claude Code, Antigravity, OpenCode, and 15 more tools directly inside DSH without tray automation.',
+            },
+            {
+              title: 'Live subscription quotas & auth center',
+              description: 'Track Antigravity, Codex, Claude, Copilot, and Kimi quotas with automatic refresh when switching accounts.',
+            },
+            {
+              title: 'Seamless Together integration',
+              description: 'Focuses on Harnesses enabled in Together, coordinates account-switch locks, and automatically refreshes model catalogs and channel multipliers.',
+            },
+            {
+              title: 'Lean cross-platform distribution',
+              description: 'Main package is ~700 KB; platform subpackages download only the size-optimized native helper matching your OS and CPU (macOS arm64/x64, Windows x64).',
+            },
+          ],
+        },
+        {
+          kind: 'callout',
+          tone: 'info',
+          title: 'Open-source credits',
+          text: 'Built on the open-source **farion1231/cc-switch** project (v4.0.52 · MIT License). Sincere thanks to original author **Jason Young** (`https://github.com/farion1231/cc-switch`) and contributors.',
         },
       ],
     },

@@ -87,6 +87,14 @@ function ExtensionIcon({ kind }: { kind: Extension | 'custom' }) {
       <circle cx="19.3" cy="8.4" r="1.75" fill="currentColor" stroke="none" />
     </svg></span>
   }
+  if (kind === 'dsh-cc-switch') {
+    return <span className={css.icon}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4.5" width="18" height="6.5" rx="3.25" />
+      <circle cx="16.25" cy="7.75" r="1.75" fill="currentColor" stroke="none" />
+      <rect x="3" y="13" width="18" height="6.5" rx="3.25" />
+      <circle cx="7.75" cy="16.25" r="1.75" fill="currentColor" stroke="none" />
+    </svg></span>
+  }
   if (kind === 'dsh-side-chat') {
     return <span className={css.icon}><svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M12.5 1.75H3.4A1.9 1.9 0 0 0 1.5 3.65v7.7a1.9 1.9 0 0 0 1.9 1.9H5M5 2v11" />
@@ -136,6 +144,7 @@ function ExtensionIcon({ kind }: { kind: Extension | 'custom' }) {
 
 function curatedTitle(name: Extension, t: PropsLocale<'federatedHarness'>['t']): string {
   if (name === 'dsh-orbit') return t('extensions.orbit')
+  if (name === 'dsh-cc-switch') return t('extensions.ccSwitch')
   if (name === 'dsh-side-chat') return t('extensions.side')
   if (name === 'dsh-smart-titles') return t('extensions.smartTitles')
   if (name === 'dsh-intelligent-ui') return t('extensions.intelligentUi')
@@ -204,6 +213,26 @@ export function ExtensionsPanel({
           connected = data?.ok === true && data?.apiVersion === 1
         } catch (error) { /* An absent Orbit plugin has no status endpoint. */ }
         if (!signal.aborted) setReady(old => ({ ...old, 'dsh-orbit': connected }))
+      })()
+      void (async () => {
+        let connected = false
+        try {
+          const response = await fetch('/api/cc-switch/profiles', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              type: 'client-request',
+              method: 'cc-switch/profiles',
+              rpcId: 'together-probe',
+              payload: { app: 'codex', op: 'storeStatus' },
+            }),
+            cache: 'no-store',
+            signal,
+          })
+          const data = response.ok ? await response.json() : undefined
+          connected = data?.result?.ok === true && typeof data?.result?.value?.store === 'object'
+        } catch (error) { /* An absent CC Switch plugin has no profiles endpoint. */ }
+        if (!signal.aborted) setReady(old => ({ ...old, 'dsh-cc-switch': connected }))
       })()
     }
     void (async () => {

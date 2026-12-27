@@ -64,8 +64,8 @@
 
 .bundleToggleArea {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   flex: 1 1 auto;
   min-width: 0;
   padding: 0;
@@ -88,9 +88,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
+  width: 16px;
+  height: 16px;
   color: var(--dsw-alias-label-tertiary);
   transition: transform 140ms ease, color 120ms ease;
 }
@@ -98,6 +97,27 @@
 .chevron[data-open='true'] {
   transform: rotate(90deg);
   color: var(--dsw-alias-label-primary);
+}
+
+.bundleIcon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+}
+
+.bundleIconImg {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 6px;
 }
 
 .bundleMeta {
@@ -117,9 +137,9 @@
 }
 
 .bundleTitle {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.35;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
   color: var(--dsw-alias-label-primary);
   word-break: break-word;
 }
@@ -134,9 +154,9 @@
 
 .bundleDesc {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -183,7 +203,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px 12px 34px;
+  padding: 10px 12px 12px 62px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-3);
 }

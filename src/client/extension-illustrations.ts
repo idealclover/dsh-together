@@ -395,6 +395,17 @@ export function extensionIllustrations(name: Extension, locale: IntroLocale): re
           svg: orbitDispatchSvg(locale),
         },
       ]
+    case 'dsh-cc-switch':
+      return [
+        {
+          id: 'workspace',
+          label: isZh ? '快捷切换与额度总览' : 'Quick Switch & Quotas',
+          caption: isZh
+            ? '在 DSH 内一键切换多引擎供应商与官方账号，实时查看订阅余量并自动同步刷新 Together 模型目录。'
+            : 'Switch providers and official accounts across Harnesses inside DSH, view live quotas, and automatically refresh Together model catalogs.',
+          svg: ccSwitchWorkspaceSvg(locale),
+        },
+      ]
     case 'dsh-intelligent-ui':
       return intelligentUiExamples(locale)
     case 'dsh-side-chat':
@@ -485,6 +496,47 @@ export function extensionIllustrations(name: Extension, locale: IntroLocale): re
         },
       ]
   }
+}
+
+function ccSwitchWorkspaceSvg(locale: IntroLocale): string {
+  const isZh = locale === 'zh'
+  const title = isZh ? 'CC Switch 快捷切换与实时额度' : 'CC Switch Quick Switcher & Live Quotas'
+  const badge = isZh ? '已联动 Together' : 'Together linked'
+  const inUse = isZh ? '使用中' : 'In use'
+  const official = isZh ? '官方' : 'Official'
+  const foot = isZh ? '共享 ~/.cc-switch · Schema v31 · 致谢 farion1231/cc-switch' : 'Shared ~/.cc-switch · Schema v31 · Credits farion1231/cc-switch'
+  return `<svg viewBox="0 0 640 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${title}">
+  <rect x="4" y="4" width="632" height="272" rx="16" fill="${SURFACE_OUTER}" stroke="${BORDER_2}" stroke-width="1.2"/>
+  <rect x="18" y="16" width="604" height="36" rx="10" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="34" y="39" font-size="13" font-weight="600" fill="${TEXT_1}" font-family="system-ui, sans-serif">CC Switch</text>
+  <rect x="112" y="24" width="96" height="20" rx="10" fill="rgba(79,70,229,0.12)" stroke="rgba(79,70,229,0.28)"/>
+  <text x="160" y="38" text-anchor="middle" font-size="10.5" fill="#4F46E5" font-family="system-ui, sans-serif">${badge}</text>
+  <rect x="18" y="64" width="110" height="26" rx="8" fill="${TEXT_1}"/>
+  <text x="73" y="81" text-anchor="middle" font-size="11.5" font-weight="500" fill="${SURFACE_CARD}" font-family="system-ui, sans-serif">Antigravity</text>
+  <rect x="136" y="64" width="84" height="26" rx="8" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="178" y="81" text-anchor="middle" font-size="11.5" fill="${TEXT_2}" font-family="system-ui, sans-serif">Codex</text>
+  <rect x="228" y="64" width="110" height="26" rx="8" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="283" y="81" text-anchor="middle" font-size="11.5" fill="${TEXT_2}" font-family="system-ui, sans-serif">Claude Code</text>
+  <rect x="18" y="102" width="604" height="54" rx="11" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <circle cx="38" cy="129" r="6" fill="none" stroke="${BORDER_2}" stroke-width="1.5"/>
+  <text x="56" y="125" font-size="12.5" font-weight="500" fill="${TEXT_1}" font-family="system-ui, sans-serif">Custom API Gateway</text>
+  <text x="56" y="143" font-size="11" fill="${TEXT_3}" font-family="ui-monospace, monospace">https://api.example.com/v1</text>
+  <rect x="18" y="166" width="604" height="76" rx="11" fill="rgba(79,70,229,0.06)" stroke="rgba(79,70,229,0.38)" stroke-width="1.2"/>
+  <text x="34" y="191" font-size="13" font-weight="600" fill="#10B981" font-family="system-ui, sans-serif">✓</text>
+  <text x="56" y="191" font-size="12.5" font-weight="600" fill="${TEXT_1}" font-family="system-ui, sans-serif">Official Account</text>
+  <rect x="166" y="177" width="44" height="18" rx="9" fill="${SURFACE_CARD}" stroke="${BORDER_1}"/>
+  <text x="188" y="190" text-anchor="middle" font-size="10" fill="${TEXT_2}" font-family="system-ui, sans-serif">${official}</text>
+  <text x="606" y="191" text-anchor="end" font-size="11" font-weight="500" fill="#10B981" font-family="system-ui, sans-serif">${inUse}</text>
+  <text x="56" y="214" font-size="10.5" fill="${TEXT_2}" font-family="system-ui, sans-serif">5h</text>
+  <rect x="86" y="207" width="420" height="6" rx="3" fill="${BORDER_1}"/>
+  <rect x="86" y="207" width="378" height="6" rx="3" fill="#10B981"/>
+  <text x="518" y="214" font-size="10.5" font-weight="500" fill="${TEXT_1}" font-family="system-ui, sans-serif">90%</text>
+  <text x="56" y="232" font-size="10.5" fill="${TEXT_2}" font-family="system-ui, sans-serif">7d</text>
+  <rect x="86" y="225" width="420" height="6" rx="3" fill="${BORDER_1}"/>
+  <rect x="86" y="225" width="404" height="6" rx="3" fill="#10B981"/>
+  <text x="518" y="232" font-size="10.5" font-weight="500" fill="${TEXT_1}" font-family="system-ui, sans-serif">96%</text>
+  <text x="20" y="263" font-size="10.5" fill="${TEXT_3}" font-family="system-ui, sans-serif">${foot}</text>
+</svg>`
 }
 
 function stylePlusMaterialSvg(locale: IntroLocale): string {

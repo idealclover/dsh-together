@@ -255,10 +255,57 @@ describe('ToolsAndPromptsPanel unified plugin sharing UI', () => {
     expect(container.querySelector<HTMLInputElement>('input[aria-label="Remote SSH"]')?.checked).toBe(false)
 
     // Managed plugin bundle is locked ON
-    const managedSwitch = container.querySelector<HTMLInputElement>('input[aria-label="Intelligent UI"]')!
+    const managedSwitch = container.querySelector<HTMLInputElement>(`input[aria-label="${zh['extensions.intelligentUi']}"]`)!
     expect(managedSwitch.checked).toBe(true)
     expect(managedSwitch.disabled).toBe(true)
     expect(container.textContent).toContain(zh['capabilities.bundle.managed'])
+  })
+
+  it('renders DSH Plugin Center icons and localized titles/descriptions from installed bundle metadata', async () => {
+    const loadExtensions = vi.fn(async () => ({
+      manager: { listBundles: async () => ({ ok: true as const, value: [] }) },
+      bundles: [
+        {
+          name: 'dsh-remote-ssh',
+          enabled: true,
+          meta: {
+            title: { zh: '远程 SSH 工作区', en: 'Remote SSH Workspace' },
+            description: { zh: '管理远程 SSH 主机并在远端执行命令与读写文件。', en: 'Manage remote SSH hosts.' },
+            icon: '/api/plugin-manager/icon/dsh-remote-ssh.svg',
+          },
+        },
+      ],
+    }))
+
+    const t = (key: keyof typeof zh) => zh[key] ?? key
+    const model: HarnessSettingsModel = {
+      settings: { sharedTools: {} },
+      loading: false,
+      saving: false,
+      saved: false,
+      error: undefined,
+      save: vi.fn(),
+      reload: vi.fn(),
+      retry: vi.fn(),
+      flush: vi.fn(),
+    }
+
+    await act(async () => {
+      root.render(createElement(ToolsAndPromptsPanel, {
+        t: t as never,
+        model,
+        loadExtensions,
+        resolveLocalizedText: (value) => (typeof value === 'string' ? value : value.zh ?? value.en ?? ''),
+      }))
+    })
+    await flush()
+
+    const card = container.querySelector('[data-bundle-id="plugin:dsh-remote-ssh"]')!
+    expect(card.textContent).toContain('远程 SSH 工作区')
+    expect(card.textContent).toContain('管理远程 SSH 主机并在远端执行命令与读写文件。')
+    const iconImg = card.querySelector<HTMLImageElement>('img')
+    expect(iconImg).not.toBeNull()
+    expect(iconImg?.getAttribute('src')).toBe('/api/plugin-manager/icon/dsh-remote-ssh.svg')
   })
 
   it('auto-expands search hits, switches between Custom Prompts and Prompt Matrix views, and shows auto-injected footer', async () => {

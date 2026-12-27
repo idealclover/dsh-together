@@ -11,7 +11,7 @@
  * 3. Prompt matrix (`matrix`): Cross-Harness per-section override matrix.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -30,6 +30,7 @@ import {
   COLLABORATION_SYSTEM_PROMPT,
   PROMPT_HARNESSES,
 } from '../system-prompts.ts'
+import type { Bundle, ExtensionActions, LocalizedText } from './extension-manager.ts'
 import { GLYPH_RELAY } from './glyphs.ts'
 import { AUTO_INJECTED } from './HandoffPanel.tsx'
 import { harnessIcon, settingsMarkIcon } from './icons.ts'
@@ -60,25 +61,178 @@ const CHEVRON_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none"
 interface Props extends PropsLocale<'federatedHarness'> {
   readonly model: HarnessSettingsModel
   readonly active?: boolean
+  readonly loadExtensions?: ExtensionActions['loadExtensions']
+  readonly resolveLocalizedText?: ExtensionActions['resolveLocalizedText']
 }
 
-function localizedBundleLabel(t: Props['t'], bundle: SharedCapabilityBundle): string {
-  if (bundle.id === OFFICIAL_STANDALONE_BUNDLE_ID) return t('capabilities.bundle.officialStandalone')
-  if (bundle.id === CORE_PROMPTS_BUNDLE_ID) return t('capabilities.bundle.corePrompts')
-  return bundle.label
+const CURATED_BUNDLE_COPY: Readonly<Record<string, { readonly titleKey: string; readonly descKey: string }>> = {
+  '@harness-together/orbit': { titleKey: 'extensions.orbit', descKey: 'extensions.dsh-orbit' },
+  'dsh-orbit': { titleKey: 'extensions.orbit', descKey: 'extensions.dsh-orbit' },
+  '@harness-together/cc-switch': { titleKey: 'extensions.ccSwitch', descKey: 'extensions.dsh-cc-switch' },
+  'dsh-cc-switch': { titleKey: 'extensions.ccSwitch', descKey: 'extensions.dsh-cc-switch' },
+  '@harness-together/side-chat': { titleKey: 'extensions.sideChat', descKey: 'extensions.dsh-side-chat' },
+  'dsh-side-chat': { titleKey: 'extensions.sideChat', descKey: 'extensions.dsh-side-chat' },
+  '@harness-together/smart-titles': { titleKey: 'extensions.smartTitles', descKey: 'extensions.dsh-smart-titles' },
+  'dsh-smart-titles': { titleKey: 'extensions.smartTitles', descKey: 'extensions.dsh-smart-titles' },
+  '@harness-together/goal-plus': { titleKey: 'extensions.goalPlus', descKey: 'extensions.dsh-goal-plus' },
+  'dsh-goal-plus': { titleKey: 'extensions.goalPlus', descKey: 'extensions.dsh-goal-plus' },
+  '@harness-together/intelligent-ui': { titleKey: 'extensions.intelligentUi', descKey: 'extensions.dsh-intelligent-ui' },
+  'dsh-intelligent-ui': { titleKey: 'extensions.intelligentUi', descKey: 'extensions.dsh-intelligent-ui' },
+  '@harness-together/style-plus': { titleKey: 'extensions.stylePlus', descKey: 'extensions.dsh-style-plus' },
+  'dsh-style-plus': { titleKey: 'extensions.stylePlus', descKey: 'extensions.dsh-style-plus' },
+  '@harness-together/rewind': { titleKey: 'extensions.rewind', descKey: 'extensions.dsh-rewind' },
+  'dsh-rewind': { titleKey: 'extensions.rewind', descKey: 'extensions.dsh-rewind' },
+}
+
+function resolveTextValue(
+  text: LocalizedText | undefined,
+  resolveLocalizedText: Props['resolveLocalizedText'],
+  localeCode: string,
+): string | undefined {
+  if (text === undefined) return undefined
+  const resolved = resolveLocalizedText
+    ? resolveLocalizedText(text)
+    : typeof text === 'string'
+      ? text
+      : (text[localeCode] ?? text.en ?? Object.values(text)[0] ?? '')
+  const trimmed = resolved.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function matchInstalledBundle(
+  bundle: SharedCapabilityBundle,
+  installedByName: ReadonlyMap<string, Bundle>,
+): Bundle | undefined {
+  if (bundle.packageName) {
+    const exact = installedByName.get(bundle.packageName)
+    if (exact) return exact
+  }
+  if (bundle.id.startsWith('plugin:')) {
+    const exact = installedByName.get(bundle.id.slice('plugin:'.length))
+    if (exact) return exact
+  }
+  return undefined
+}
+
+function resolveBundlePresentation(
+  t: Props['t'],
+  bundle: SharedCapabilityBundle,
+  installedPkg: Bundle | undefined,
+  resolveLocalizedText: Props['resolveLocalizedText'],
+): { readonly title: string; readonly description: string | undefined; readonly icon?: string } {
+  if (bundle.id === OFFICIAL_STANDALONE_BUNDLE_ID) {
+    return { title: t('capabilities.bundle.officialStandalone'), description: bundle.description }
+  }
+  if (bundle.id === CORE_PROMPTS_BUNDLE_ID) {
+    return { title: t('capabilities.bundle.corePrompts'), description: bundle.description }
+  }
+  const localeCode = t('locale.code')
+  const metaTitle = resolveTextValue(installedPkg?.meta?.title, resolveLocalizedText, localeCode)
+  const metaDesc = resolveTextValue(installedPkg?.meta?.description, resolveLocalizedText, localeCode)
+  const pkgKey = bundle.packageName ?? (bundle.id.startsWith('plugin:') ? bundle.id.slice('plugin:'.length) : undefined)
+  const curated = pkgKey ? CURATED_BUNDLE_COPY[pkgKey] : undefined
+  const title = metaTitle ?? (curated ? t(curated.titleKey as never) : bundle.label)
+  const description = metaDesc ?? (curated ? t(curated.descKey as never) : undefined) ?? bundle.description ?? installedPkg?.description
+  const icon = typeof installedPkg?.meta?.icon === 'string' && installedPkg.meta.icon.trim() !== ''
+    ? installedPkg.meta.icon
+    : undefined
+  return {
+    title,
+    description,
+    ...(icon === undefined ? {} : { icon }),
+  }
+}
+
+/** DSH Plugin Center–aligned default connector-blocks artwork (36x36 viewBox). */
+function DefaultPluginArtwork() {
+  const uid = `together_plug_${useId().replaceAll(':', '')}`
+  return (
+    <svg width={28} height={28} viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <path d="M24.6294 8.63696C26.2862 8.63705 27.6294 9.98016 27.6294 11.637V12.7825C27.6292 14.4391 26.2861 15.7824 24.6294 15.7825H23.4839C22.6519 15.7825 21.5454 16.3459 21.5454 17.1778V18.1573C21.5454 18.7757 22.216 19.1966 22.8345 19.1965H24.6294C26.2861 19.1965 27.6292 20.5398 27.6294 22.1965V23.9924C27.6292 25.6491 26.2861 26.9924 24.6294 26.9924H22.8345C21.1778 26.9924 19.8347 25.649 19.8345 23.9924V22.1965C19.8345 21.7148 19.4957 21.2327 19.014 21.2327H16.4792C15.7975 21.2327 15.3374 22.0061 15.3374 22.6877V23.8333C15.3373 25.49 13.9942 26.8333 12.3374 26.8333H11.1919C9.53509 26.8333 8.19198 25.49 8.19189 23.8333V22.6877C8.19189 21.0309 9.53504 19.6877 11.1919 19.6877H12.3374C13.1964 19.6877 14.3999 19.0959 14.3999 18.2369V16.0185C14.3999 14.9518 15.2646 14.0872 16.3312 14.0872H19.435C20.0596 14.0872 20.484 13.4071 20.4839 12.7825V11.637C20.4839 9.98011 21.827 8.63696 23.4839 8.63696H24.6294ZM13.4116 11.2468C13.4116 12.6882 12.2431 13.8567 10.8018 13.8567C9.36037 13.8567 8.19189 12.6882 8.19189 11.2468C8.19189 9.80544 9.36037 8.63696 10.8018 8.63696C12.2431 8.63696 13.4116 9.80544 13.4116 11.2468Z" fill={`url(#${uid}a)`} />
+      <defs>
+        <linearGradient id={`${uid}a`} x1="15.1481" y1="9.94188" x2="15.1481" y2="13.6375" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#54ECE7" />
+          <stop offset="1" stopColor="#658EFF" />
+        </linearGradient>
+      </defs>
+    </svg>
+  )
+}
+
+function McpArtwork() {
+  return (
+    <svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 22v-5" />
+      <path d="M9 8V2" />
+      <path d="M15 8V2" />
+      <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+    </svg>
+  )
+}
+
+function OfficialTerminalArtwork() {
+  return (
+    <svg width={28} height={28} viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <path d="M10 11L16.606 17.606C16.6841 17.6841 16.6841 17.8107 16.606 17.8888L10 24.4948" stroke="#145AF3" strokeWidth="3.5" />
+      <path d="M20.1211 24.4946H26.8685" stroke="#145AF3" strokeWidth="3.5" />
+    </svg>
+  )
+}
+
+function CorePromptArtwork() {
+  return (
+    <svg width={21} height={21} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+      <line x1="8" y1="13" x2="16" y2="13" />
+      <line x1="8" y1="17" x2="13" y2="17" />
+    </svg>
+  )
+}
+
+function BundleArtwork({ kind, id, icon }: { readonly kind: CapabilityBundleKind; readonly id: string; readonly icon?: string }) {
+  const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined)
+  if (icon && icon !== failedSrc) {
+    return (
+      <span className={css.bundleIcon} aria-hidden="true">
+        <img
+          className={css.bundleIconImg}
+          src={icon}
+          width={28}
+          height={28}
+          alt=""
+          onError={() => { setFailedSrc(icon) }}
+        />
+      </span>
+    )
+  }
+  let glyph = <DefaultPluginArtwork />
+  if (kind === 'mcp') {
+    glyph = <McpArtwork />
+  } else if (kind === 'core' || id === CORE_PROMPTS_BUNDLE_ID) {
+    glyph = <CorePromptArtwork />
+  } else if (kind === 'official' && /shell|terminal|bash|exec/i.test(id)) {
+    glyph = <OfficialTerminalArtwork />
+  }
+  return <span className={css.bundleIcon} aria-hidden="true">{glyph}</span>
 }
 
 function kindBadgeLabel(t: Props['t'], kind: CapabilityBundleKind): string {
   return t(`capabilities.kind.${kind}`)
 }
 
-function useCapabilitiesCatalog(active: boolean, teamDep: unknown) {
+function useCapabilitiesCatalog(
+  active: boolean,
+  teamDep: unknown,
+  loadExtensions?: ExtensionActions['loadExtensions'],
+) {
   const [catalog, setCatalog] = useState<SharedCapabilitiesCatalog>({
     bundles: [],
     automaticallyShared: [],
     promptSource: 'unavailable',
     collaborationPrompt: COLLABORATION_SYSTEM_PROMPT,
   })
+  const [installedByName, setInstalledByName] = useState<ReadonlyMap<string, Bundle>>(() => new Map())
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   const controllerRef = useRef<AbortController | undefined>(undefined)
@@ -89,11 +243,20 @@ function useCapabilitiesCatalog(active: boolean, teamDep: unknown) {
     const controller = new AbortController()
     controllerRef.current = controller
     setLoading(true)
+    const bundlesPromise = loadExtensions
+      ? loadExtensions().then(res => res.bundles).catch(() => undefined)
+      : Promise.resolve(undefined)
     try {
-      const response = await fetch(SHARED_CAPABILITIES_CATALOG_ROUTE, { signal: controller.signal })
+      const [response, installed] = await Promise.all([
+        fetch(SHARED_CAPABILITIES_CATALOG_ROUTE, { signal: controller.signal }),
+        bundlesPromise,
+      ])
       if (!response.ok) throw new Error(`capabilities catalog failed: ${String(response.status)}`)
       const body = await response.json() as Partial<SharedCapabilitiesCatalog>
       if (controller.signal.aborted) return
+      if (Array.isArray(installed)) {
+        setInstalledByName(new Map(installed.map(item => [item.name, item])))
+      }
       setCatalog({
         bundles: Array.isArray(body.bundles) ? body.bundles : [],
         automaticallyShared: Array.isArray(body.automaticallyShared) ? body.automaticallyShared : [],
@@ -109,7 +272,7 @@ function useCapabilitiesCatalog(active: boolean, teamDep: unknown) {
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [])
+  }, [loadExtensions])
 
   useEffect(() => {
     if (!active) return
@@ -117,12 +280,14 @@ function useCapabilitiesCatalog(active: boolean, teamDep: unknown) {
     return () => { controllerRef.current?.abort() }
   }, [active, refresh, teamDep])
 
-  return { catalog, loading, failed, refresh }
+  return { catalog, installedByName, loading, failed, refresh }
 }
 
 interface BundleRowProps {
   readonly t: Props['t']
   readonly bundle: SharedCapabilityBundle
+  readonly installedPkg?: Bundle
+  readonly resolveLocalizedText?: Props['resolveLocalizedText']
   readonly model: HarnessSettingsModel
   readonly disabled: boolean
   readonly loading: boolean
@@ -137,6 +302,8 @@ interface BundleRowProps {
 function BundleRow({
   t,
   bundle,
+  installedPkg,
+  resolveLocalizedText,
   model,
   disabled,
   loading,
@@ -148,15 +315,18 @@ function BundleRow({
   onTogglePrompt,
 }: BundleRowProps) {
   const [previewSection, setPreviewSection] = useState<string | undefined>(undefined)
-  const displayLabel = localizedBundleLabel(t, bundle)
+  const presentation = resolveBundlePresentation(t, bundle, installedPkg, resolveLocalizedText)
+  const displayLabel = presentation.title
+  const displayDesc = presentation.description
   const sharedTools = model.settings.sharedTools
   const promptSelections = model.settings.dshPromptSections
   const status = computeBundleStatus(bundle, sharedTools, promptSelections)
 
   const headerMatches = needle === ''
     || displayLabel.toLowerCase().includes(needle)
+    || bundle.label.toLowerCase().includes(needle)
     || (bundle.packageName?.toLowerCase().includes(needle) ?? false)
-    || (bundle.description?.toLowerCase().includes(needle) ?? false)
+    || (displayDesc?.toLowerCase().includes(needle) ?? false)
   const visiblePrompts = headerMatches
     ? bundle.prompts
     : bundle.prompts.filter(prompt =>
@@ -187,13 +357,14 @@ function BundleRow({
           <span className={css.chevron} data-open={expanded ? 'true' : 'false'} aria-hidden="true">
             <Mark svg={CHEVRON_SVG} />
           </span>
+          <BundleArtwork kind={bundle.kind} id={bundle.id} {...(presentation.icon ? { icon: presentation.icon } : {})} />
           <span className={css.bundleMeta}>
             <span className={css.bundleTitleLine}>
               <span className={css.bundleTitle}>{displayLabel}</span>
               <span className={promptCss.pill}>{kindBadgeLabel(t, bundle.kind)}</span>
               {showPackageSub && <span className={css.bundlePkg}>{bundle.packageName}</span>}
             </span>
-            {bundle.description && <span className={css.bundleDesc}>{bundle.description}</span>}
+            {displayDesc && <span className={css.bundleDesc} title={displayDesc}>{displayDesc}</span>}
           </span>
         </button>
 
@@ -337,7 +508,7 @@ function BundleRow({
 /**
  * Render the unified "Tools & prompts" settings panel.
  */
-export function ToolsAndPromptsPanel({ t, model: stored, active = true }: Props) {
+export function ToolsAndPromptsPanel({ t, model: stored, active = true, loadExtensions, resolveLocalizedText }: Props) {
   const [view, setView] = useState<PanelView>('bundles')
   const [filter, setFilter] = useState<BundleFilter>('all')
   const [query, setQuery] = useState('')
@@ -346,7 +517,7 @@ export function ToolsAndPromptsPanel({ t, model: stored, active = true }: Props)
   const [scope, setScope] = useState<Scope>('shared')
   const [showCollab, setShowCollab] = useState(false)
 
-  const { catalog, loading, failed, refresh } = useCapabilitiesCatalog(active, stored.settings.team)
+  const { catalog, installedByName, loading, failed, refresh } = useCapabilitiesCatalog(active, stored.settings.team, loadExtensions)
   const disabled = stored.loading || stored.error === 'load'
 
   // Flatten all prompt sections from bundles for the Custom Prompts preview & Batch Matrix view.
@@ -405,10 +576,13 @@ export function ToolsAndPromptsPanel({ t, model: stored, active = true }: Props)
         if (status.state === 'off') return false
       }
       if (needle === '') return true
-      const label = localizedBundleLabel(t, bundle).toLowerCase()
+      const installedPkg = matchInstalledBundle(bundle, installedByName)
+      const presentation = resolveBundlePresentation(t, bundle, installedPkg, resolveLocalizedText)
+      const label = presentation.title.toLowerCase()
       if (label.includes(needle)) return true
+      if (bundle.label.toLowerCase().includes(needle)) return true
       if (bundle.packageName?.toLowerCase().includes(needle)) return true
-      if (bundle.description?.toLowerCase().includes(needle)) return true
+      if (presentation.description?.toLowerCase().includes(needle)) return true
       if (bundle.tools.some(tool => tool.name.toLowerCase().includes(needle) || tool.description.toLowerCase().includes(needle))) {
         return true
       }
@@ -420,19 +594,22 @@ export function ToolsAndPromptsPanel({ t, model: stored, active = true }: Props)
       }
       return false
     })
-  }, [catalog.bundles, filter, model.settings.dshPromptSections, model.settings.sharedTools, needle, t])
+  }, [catalog.bundles, filter, installedByName, model.settings.dshPromptSections, model.settings.sharedTools, needle, resolveLocalizedText, t])
 
   // Auto-expand bundles whose inner tools/prompts match the active search query (when label alone didn't match).
   const autoExpandedIds = useMemo(() => {
     if (needle === '') return new Set<string>()
     const set = new Set<string>()
     for (const bundle of filteredBundles) {
-      const labelMatch = localizedBundleLabel(t, bundle).toLowerCase().includes(needle)
+      const installedPkg = matchInstalledBundle(bundle, installedByName)
+      const presentation = resolveBundlePresentation(t, bundle, installedPkg, resolveLocalizedText)
+      const labelMatch = presentation.title.toLowerCase().includes(needle)
+        || bundle.label.toLowerCase().includes(needle)
         || (bundle.packageName?.toLowerCase().includes(needle) ?? false)
       if (!labelMatch) set.add(bundle.id)
     }
     return set
-  }, [filteredBundles, needle, t])
+  }, [filteredBundles, installedByName, needle, resolveLocalizedText, t])
 
   const extensionBundles = useMemo(
     () => filteredBundles.filter(bundle => bundle.kind === 'plugin' || bundle.kind === 'mcp'),
@@ -509,22 +686,27 @@ export function ToolsAndPromptsPanel({ t, model: stored, active = true }: Props)
 
   const renderBundleList = (list: readonly SharedCapabilityBundle[]) => (
     <div className={css.bundleList}>
-      {list.map(bundle => (
-        <BundleRow
-          key={bundle.id}
-          t={t}
-          bundle={bundle}
-          model={model}
-          disabled={disabled}
-          loading={loading}
-          expanded={expandedIds.has(bundle.id) || autoExpandedIds.has(bundle.id)}
-          needle={needle}
-          onToggleExpand={() => { toggleExpand(bundle.id) }}
-          onToggleBundle={toggleBundle}
-          onToggleTool={toggleTool}
-          onTogglePrompt={togglePrompt}
-        />
-      ))}
+      {list.map(bundle => {
+        const installedPkg = matchInstalledBundle(bundle, installedByName)
+        return (
+          <BundleRow
+            key={bundle.id}
+            t={t}
+            bundle={bundle}
+            {...(installedPkg ? { installedPkg } : {})}
+            {...(resolveLocalizedText ? { resolveLocalizedText } : {})}
+            model={model}
+            disabled={disabled}
+            loading={loading}
+            expanded={expandedIds.has(bundle.id) || autoExpandedIds.has(bundle.id)}
+            needle={needle}
+            onToggleExpand={() => { toggleExpand(bundle.id) }}
+            onToggleBundle={toggleBundle}
+            onToggleTool={toggleTool}
+            onTogglePrompt={togglePrompt}
+          />
+        )
+      })}
     </div>
   )
 

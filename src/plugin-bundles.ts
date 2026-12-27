@@ -24,6 +24,7 @@ import { dirname, join } from 'node:path'
 import {
   CORE_PROMPTS_BUNDLE_ID,
   OFFICIAL_STANDALONE_BUNDLE_ID,
+  isTogetherCompanionPackage,
   type CapabilityAttributionSource,
   type CapabilityBundleKind,
   type SharedBundlePrompt,
@@ -516,6 +517,35 @@ export function scanProfileBundles(
   return results
 }
 
+/**
+ * Resolve all DSH tool names and system prompt section names owned by enabled
+ * Together companion extensions (`@harness-together/*` and curated local dev packages).
+ * Used at runtime so enabled companion extensions are always injected without manual toggles.
+ */
+export function resolveCompanionCapabilities(options: {
+  readonly profileDir?: string
+  readonly cachePath?: string
+  readonly explicitBundles?: readonly SharedBundleRegistration[]
+}): { readonly tools: ReadonlySet<string>; readonly prompts: ReadonlySet<string> } {
+  const tools = new Set<string>()
+  const prompts = new Set<string>()
+  const scanned = scanProfileBundles(options.profileDir, options.cachePath)
+  for (const bundle of scanned) {
+    if (!isTogetherCompanionPackage(bundle.packageName)) continue
+    for (const name of bundle.explicitTools ?? []) tools.add(name)
+    for (const name of bundle.tools) tools.add(name)
+    for (const name of bundle.explicitPrompts ?? []) prompts.add(name)
+    for (const name of bundle.prompts) prompts.add(name)
+  }
+  for (const reg of options.explicitBundles ?? []) {
+    const pkg = reg.packageName ?? reg.id.replace(/^plugin:/u, '')
+    if (!isTogetherCompanionPackage(pkg)) continue
+    for (const name of reg.tools ?? []) tools.add(name)
+    for (const name of reg.prompts ?? []) prompts.add(name)
+  }
+  return { tools, prompts }
+}
+
 function findMentionedTools(sectionText: string, toolNames: readonly string[]): string[] {
   if (!sectionText) return []
   const hits: string[] = []
@@ -1005,21 +1035,28 @@ export function buildSharedCapabilitiesCatalog(
   for (const entry of bundles.values()) {
     if (entry.tools.size === 0 && entry.prompts.size === 0) continue
     const meta = entry.packageName ? scannedByPackage.get(entry.packageName) : undefined
+    const companionAlwaysShared = isTogetherCompanionPackage(
+      entry.packageName ?? (entry.kind === 'plugin' ? entry.id.replace(/^plugin:/u, '') : undefined),
+    )
     const tools: SharedBundleTool[] = [...entry.tools]
       .sort((a, b) => a.localeCompare(b))
       .map(name => {
         const info = toolByName.get(name)!
+        const alwaysShared = companionAlwaysShared || info.alwaysShared === true
         return {
           name: info.name,
           description: info.description,
-          shared: info.shared,
-          ...(info.alwaysShared === true ? { alwaysShared: true } : {}),
+          shared: alwaysShared ? true : info.shared,
+          ...(alwaysShared ? { alwaysShared: true } : {}),
         }
       })
     const prompts: SharedBundlePrompt[] = [...entry.prompts]
       .map(name => promptByName.get(name)!)
       .sort((a, b) => a.index - b.index)
-      .map(sec => ({ ...sec }))
+      .map(sec => ({
+        ...sec,
+        ...(companionAlwaysShared || sec.alwaysShared === true ? { alwaysShared: true } : {}),
+      }))
     const description = entry.description ?? meta?.description
     hydrated.push({
       id: entry.id,

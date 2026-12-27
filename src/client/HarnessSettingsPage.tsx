@@ -120,6 +120,7 @@ export function HarnessSettingsPage({
   close,
   renderSlot,
   loadExtensions,
+  resolveLocalizedText,
   subscribePluginEvents,
   openPlugins,
   openPluginBundle,
@@ -349,7 +350,13 @@ export function HarnessSettingsPage({
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'tools'}
             id={`${id}-tools-panel`} aria-labelledby={`${id}-tools-tab`}>
-            <ToolsAndPromptsPanel t={t} model={model} active={active === 'tools'} />
+            <ToolsAndPromptsPanel
+              t={t}
+              model={model}
+              active={active === 'tools'}
+              {...(loadExtensions && { loadExtensions })}
+              {...(resolveLocalizedText && { resolveLocalizedText })}
+            />
           </div>
           <div role="tabpanel" className={css.panel} hidden={active !== 'approvals'}
             id={`${id}-approvals-panel`} aria-labelledby={`${id}-approvals-tab`}>

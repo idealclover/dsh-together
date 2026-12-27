@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import {
+  EXTENSION_COMPAT_MANIFEST,
   NPM_MIRROR_REGISTRY,
   OFFICIAL_NPM_REGISTRY,
   applyExtension,
@@ -15,6 +16,7 @@ import {
   findOutdatedInstalledExtensions,
   inspectLocal,
   inspectPublished,
+  isExperimentalExtension,
   listExtensions,
   loadSelfUpdateDialogData,
   pickSmartRegistry,
@@ -744,4 +746,16 @@ it('syncs only installed registry-managed companion extensions and skips local l
     ['@harness-together/intelligent-ui', '0.17.0'],
     ['@harness-together/style-plus', '0.20.4'],
   ])
+})
+
+it('gates dsh-cc-switch behind the Experimental features switch with matching compatibility metadata', () => {
+  expect(isExperimentalExtension('dsh-cc-switch')).toBe(true)
+  expect(isExperimentalExtension('dsh-orbit')).toBe(true)
+  expect(isExperimentalExtension('dsh-style-plus')).toBe(false)
+  expect(publishedPackageName('dsh-cc-switch')).toBe('@harness-together/cc-switch')
+  expect(EXTENSION_COMPAT_MANIFEST['dsh-cc-switch']).toEqual({
+    packageName: '@harness-together/cc-switch',
+    minVersion: '0.4.0',
+    coupling: 'loose',
+  })
 })

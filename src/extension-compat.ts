@@ -19,6 +19,7 @@ import {
 
 export const CURATED_EXTENSIONS = [
   'dsh-orbit',
+  'dsh-cc-switch',
   'dsh-side-chat',
   'dsh-smart-titles',
   'dsh-goal-plus',
@@ -47,6 +48,11 @@ export const EXTENSION_COMPAT_MANIFEST: Readonly<Record<CuratedExtension, Extens
     minVersion: '0.2.0',
     maxExclusiveVersion: '0.3.0',
     coupling: 'tight',
+  }),
+  'dsh-cc-switch': Object.freeze({
+    packageName: '@harness-together/cc-switch',
+    minVersion: '0.4.0',
+    coupling: 'loose',
   }),
   'dsh-intelligent-ui': Object.freeze({
     packageName: '@harness-together/intelligent-ui',

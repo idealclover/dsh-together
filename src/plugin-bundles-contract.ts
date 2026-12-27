@@ -35,6 +35,31 @@ export type CapabilityAttributionSource =
 export const OFFICIAL_STANDALONE_BUNDLE_ID = 'official:standalone'
 export const CORE_PROMPTS_BUNDLE_ID = 'core:prompts'
 
+/** Local development package names corresponding to curated Together companion extensions. */
+const TOGETHER_COMPANION_LOCAL_PACKAGES = new Set<string>([
+  'dsh-orbit',
+  'dsh-side-chat',
+  'dsh-smart-titles',
+  'dsh-goal-plus',
+  'dsh-intelligent-ui',
+  'dsh-style-plus',
+  'dsh-rewind',
+  'dsh-cc-switch',
+])
+
+/**
+ * Return true when `packageName` belongs to the Harness Together companion
+ * extension suite (`@harness-together/*` or a local curated `dsh-*` dev checkout).
+ * Companion extensions are managed by plugin enablement and stay always-injected
+ * whenever enabled in DSH.
+ */
+export function isTogetherCompanionPackage(packageName: string | undefined): boolean {
+  if (!packageName) return false
+  const trimmed = packageName.trim()
+  if (trimmed === '') return false
+  return trimmed.startsWith('@harness-together/') || TOGETHER_COMPANION_LOCAL_PACKAGES.has(trimmed)
+}
+
 /** One DSH tool inside a capability bundle. */
 export interface SharedBundleTool {
   readonly name: string

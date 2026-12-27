@@ -180,6 +180,11 @@ export interface FederatedHarnessRuntimeConfig {
     harness: HarnessId,
     reserved: Pick<ReadonlyMap<string, ExtensionPrompt>, 'has'>,
   ) => Promise<readonly string[]>
+  /** Resolve tool and prompt section names owned by enabled Together companion extensions. */
+  readonly resolveCompanionCapabilities?: () => {
+    readonly tools: ReadonlySet<string>
+    readonly prompts: ReadonlySet<string>
+  }
 }
 
 interface PreStepPayload {
@@ -838,9 +843,10 @@ export class FederatedHarnessRuntime extends Service {
     return [...this.extensionPrompts.values()].map(({ id, label }) => ({ id, label }))
   }
 
-  /** @returns Whether a loaded plugin owns the named section's enabled state. */
+  /** @returns Whether a loaded plugin or Together companion extension owns the named section's enabled state. */
   isAlwaysSharedPrompt(name: string): boolean {
-    return this.extensionPrompts.get(name)?.alwaysShared === true
+    if (this.extensionPrompts.get(name)?.alwaysShared === true) return true
+    return this.config.resolveCompanionCapabilities?.().prompts.has(name) === true
   }
 
   /** Overlay live external instructions on the native catalog without caching plugin state.
@@ -848,12 +854,17 @@ export class FederatedHarnessRuntime extends Service {
    * @returns One row per section with the appropriate preview for each engine.
    */
   extensionPromptCatalog(catalog: DshPromptCatalog): DshPromptCatalog {
-    const sections = new Map(catalog.sections.map(row => [row.name, row]))
+    const companionPrompts = this.config.resolveCompanionCapabilities?.().prompts
+    const sections = new Map(catalog.sections.map(row => [
+      row.name,
+      companionPrompts?.has(row.name) === true ? { ...row, alwaysShared: true } : row,
+    ]))
     for (const prompt of this.extensionPrompts.values()) {
       const { id, alwaysShared } = prompt
       const resolved = resolveExtensionPromptText(prompt)
       const native = sections.get(id) ?? { name: id, text: '', chars: 0, category: 'plugin' as const, index: sections.size }
-      sections.set(id, { ...native, externalText: resolved, alwaysShared: alwaysShared === true })
+      const managed = alwaysShared === true || companionPrompts?.has(id) === true
+      sections.set(id, { ...native, externalText: resolved, alwaysShared: managed })
     }
     return { ...catalog, sections: [...sections.values()] }
   }
@@ -906,7 +917,9 @@ export class FederatedHarnessRuntime extends Service {
    */
   listAlwaysSharedTools(agent?: Agent): readonly string[] {
     const names = new Set<string>()
+    const explicitlyRegistered = new Set<string>()
     for (const entry of this.alwaysSharedTools) {
+      for (const name of entry.tools) explicitlyRegistered.add(name)
       if (agent !== undefined && entry.when !== undefined) {
         try {
           if (!entry.when(agent)) continue
@@ -916,6 +929,13 @@ export class FederatedHarnessRuntime extends Service {
         }
       }
       for (const name of entry.tools) names.add(name)
+    }
+    const companionTools = this.config.resolveCompanionCapabilities?.().tools
+    if (companionTools !== undefined) {
+      for (const name of companionTools) {
+        if (name === SIDE_TOOL || explicitlyRegistered.has(name)) continue
+        names.add(name)
+      }
     }
     return [...names]
   }
@@ -927,8 +947,10 @@ export class FederatedHarnessRuntime extends Service {
    * @returns True when an active registration admits this tool.
    */
   isAlwaysSharedTool(toolName: string, agent?: Agent): boolean {
+    let explicitlyRegistered = false
     for (const entry of this.alwaysSharedTools) {
       if (!entry.tools.has(toolName)) continue
+      explicitlyRegistered = true
       if (agent === undefined || entry.when === undefined) return true
       try {
         if (entry.when(agent)) return true
@@ -936,7 +958,8 @@ export class FederatedHarnessRuntime extends Service {
         this.ctx.logger.debug('federated-harness: always-shared tool predicate failed: %s', String(error))
       }
     }
-    return false
+    if (explicitlyRegistered || toolName === SIDE_TOOL) return false
+    return this.config.resolveCompanionCapabilities?.().tools.has(toolName) === true
   }
 
   /**

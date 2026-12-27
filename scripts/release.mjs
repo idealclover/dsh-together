@@ -553,6 +553,10 @@ async function main() {
           '@harness-together/side-chat',
           '@harness-together/smart-titles',
           '@harness-together/goal-plus',
+          '@harness-together/cc-switch',
+          '@harness-together/cc-switch-darwin-arm64',
+          '@harness-together/cc-switch-darwin-x64',
+          '@harness-together/cc-switch-win32-x64',
         ]
         await Promise.all(syncPackages.map(async (name) => {
           const url = `https://registry-direct.npmmirror.com/${encodeURIComponent(name)}/sync?sync_upstream=true`

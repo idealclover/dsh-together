@@ -5,6 +5,7 @@ import type { CommandDiscovery } from '../session-commands.ts'
 import {
   listExtensions,
   recordRunningVersion,
+  type LocalizedText,
   type PluginInstallLogChunk,
   type PluginInstallProgress,
   type PluginUpdateProgress,
@@ -518,6 +519,13 @@ export function apply(ctx: ClientContext): void {
     recordRunningVersion(PLUGIN_VERSION)
     const rootCtx = resolveRootContext(scope)
     const loadExtensions = () => listExtensions(key => rootCtx.get(key as never))
+    const resolveLocalizedText = (text: LocalizedText): string => {
+      const resolver = (scope.locale as unknown as { resolveText?: (value: LocalizedText) => string }).resolveText
+      if (typeof resolver === 'function') return resolver(text)
+      if (typeof text === 'string') return text
+      const lang = t('locale.code')
+      return text[lang] ?? text.en ?? Object.values(text)[0] ?? ''
+    }
     const subscribePluginEvents: SubscribePluginManagerEvents = handlers => {
       const remote = (rootCtx.get('remote' as never) ?? scope.get('remote' as never)) as {
         readonly $on?: (event: string, listener: (payload: unknown) => void) => () => void
@@ -574,6 +582,7 @@ export function apply(ctx: ClientContext): void {
       },
       inject: () => ({
         loadExtensions,
+        resolveLocalizedText,
         subscribePluginEvents,
         openPlugins,
         openPluginBundle,
