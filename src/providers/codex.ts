@@ -132,13 +132,13 @@ function developerInstructions(request: HarnessTurnRequest): string | undefined 
  * for the case the attached-owner path cannot take either: the same thread is
  * open in another Codex client and that client did not accept the turn.
  */
-function describeStartFailure(error: unknown, binding: HarnessTurnRequest['binding']): Error {
+export function describeStartFailure(error: unknown, binding: HarnessTurnRequest['binding']): Error {
   const message = error instanceof Error ? error.message : String(error)
   if (/cloud config bundle|cloudConfigBundle/iu.test(message)) {
     return new Error(
       'federated-harness: Codex 启动时等待 OpenAI 云端配置超时（cloud config bundle timeout）。'
-      + '当 ~/.codex/config.toml 配置了自定义服务商且开启 requires_openai_auth = true，同时 ~/.codex/auth.json 使用 ChatGPT 登录态但无可达 OpenAI 的代理时，会出现此错误。'
-      + '请检查代理配置，或改用 API Key 模式（关闭 requires_openai_auth / 移除 auth.json 中的 chatgpt 登录态）。 '
+      + '通常是因为 ~/.codex/auth.json 中存在 ChatGPT 登录态（auth_mode = "chatgpt"），Codex 启动时会请求 OpenAI 刷新登录态或拉取云端配置，但在无代理或网络受限时超时（即使 config.toml 使用了自定义服务商也可能触发）。'
+      + '请检查可访问 OpenAI 的代理/网络设置；若仅使用自定义服务商 API Key，请检查 ~/.codex/auth.json 是否残留了旧的 ChatGPT 登录信息（例如配置切换工具开启了“保留官方登录”）。 '
       + `Original error: ${message}`,
       { cause: error },
     )

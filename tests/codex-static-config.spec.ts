@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ensureStaticMcpConfig } from '../src/providers/codex.ts'
+import { describeStartFailure, ensureStaticMcpConfig } from '../src/providers/codex.ts'
 
 describe('static Codex MCP config', () => {
   let root: string
@@ -42,5 +42,17 @@ describe('static Codex MCP config', () => {
     ensureStaticMcpConfig(home, join(root, 'sessions'))
     expect(await readlink(join(home, 'config.toml'))).toBe(join(root, 'real.toml'))
     expect(await readFile(join(root, 'real.toml'), 'utf8')).toContain('[mcp_servers.dsh]')
+  })
+})
+
+describe('describeStartFailure', () => {
+  it('explains cloud config bundle timeouts accurately without blaming requires_openai_auth', () => {
+    const cause = new Error('failed to load configuration: timed out waiting for cloud config bundle after 20s')
+    const described = describeStartFailure(cause, undefined)
+    expect(described.message).toContain('auth.json')
+    expect(described.message).toContain('auth_mode = "chatgpt"')
+    expect(described.message).not.toContain('requires_openai_auth')
+    expect(described.message).toContain(cause.message)
+    expect(described.cause).toBe(cause)
   })
 })
