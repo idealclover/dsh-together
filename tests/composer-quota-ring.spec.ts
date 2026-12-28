@@ -106,6 +106,169 @@ describe('summarizeComposerQuota', () => {
   })
 })
 
+describe('quota after an external turn', () => {
+  function fixture(showQuota = true) {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      settings: { appearance: { showQuota, refreshOnQuotaHover: false } },
+    }), { status: 200 })))
+    const model = { id: 'gpt-5.6-luna', name: 'Codex' }
+    const directoryState = { status: 'ready', groups: [] }
+    const directory = { store: { getSnapshot: () => directoryState, subscribe: () => () => {} }, load: async () => directoryState }
+    const catalog = { ok: true as const, models: [model] }
+    const loadModels = vi.fn(async (_harness: string, _refresh: boolean | string) => catalog)
+    const quota = (usedPercent: number): NativeQuota => ({
+      status: 'ready', observedAt: Date.now(), windows: [{ minutes: 300, usedPercent }],
+    })
+    const loadQuota = vi.fn(async (): Promise<NativeQuota> => quota(25))
+    const render = async (running: boolean, { sessionId = 'first', harness = 'codex', locked = false } = {}) => {
+      await act(async () => {
+        root.render(createElement(HarnessSelector, {
+          locked, sessionId, directory, loadModels, loadQuota, modelEfforts: {}, t: tZh,
+          command: async () => true,
+          useSession: (select: (state: { running: boolean }) => boolean) => select({ running }),
+          useProjection: () => ({
+            selected: { harness, mode: 'default', model: model.id },
+            providers: [{ id: harness, name: harness, models: [model] }],
+          }),
+        } as unknown as HarnessSelectorProps))
+      })
+    }
+    const percent = () => container.querySelector('[data-composer-quota-ring] button')?.getAttribute('aria-label')
+    return { render, loadModels, loadQuota, quota, catalog, percent }
+  }
+
+  it('forces one probe per running-to-idle transition, then reads its result even with the menu closed', async () => {
+    const { render, loadModels, loadQuota, catalog, quota, percent } = fixture()
+    await render(false)
+    expect(percent()).toContain('75%')
+    loadModels.mockClear()
+    loadQuota.mockClear()
+    const probe = Promise.withResolvers<typeof catalog>()
+    loadModels.mockImplementationOnce(() => probe.promise)
+    await render(true)
+    await render(true)
+    expect(loadModels).not.toHaveBeenCalled()
+    await render(false)
+    expect(loadModels.mock.calls).toEqual([['codex', true]])
+    expect(loadQuota).not.toHaveBeenCalled()
+    expect(percent()).toContain('75%')
+    loadQuota.mockResolvedValue(quota(42))
+    await act(async () => { probe.resolve(catalog) })
+    expect(loadQuota).toHaveBeenCalledWith('codex')
+    expect(percent()).toContain('58%')
+    await render(false)
+    expect(loadModels).toHaveBeenCalledTimes(1)
+    await render(true)
+    await render(false)
+    expect(loadModels.mock.calls).toEqual([['codex', true], ['codex', true]])
+  })
+
+  it('waits for a pending native quota query before replacing the displayed amount', async () => {
+    vi.useFakeTimers()
+    try {
+      const { render, loadQuota, quota, percent } = fixture()
+      await render(true)
+      loadQuota.mockResolvedValueOnce({
+        status: 'ready', observedAt: Date.now(), refreshing: true, windows: [{ minutes: 300, usedPercent: 25 }],
+      }).mockResolvedValue(quota(60))
+      await render(false)
+      expect(percent()).toContain('75%')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500) })
+      expect(percent()).toContain('40%')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores control locks, unrelated sessions, route changes and native DSH', async () => {
+    const { render, loadModels, loadQuota } = fixture()
+    await render(false)
+    loadModels.mockClear()
+    loadQuota.mockClear()
+    await render(false, { locked: true })
+    await render(false)
+    expect(loadQuota).not.toHaveBeenCalled()
+    await render(true)
+    await render(false, { sessionId: 'other' })
+    await render(true)
+    await render(false, { harness: 'antigravity' })
+    await render(true, { harness: 'dsh' })
+    await render(false, { harness: 'dsh' })
+    expect(loadModels.mock.calls.filter(([, refresh]) => refresh === true)).toEqual([])
+  })
+
+  it('skips native probes for hidden and unsupported quotas', async () => {
+    const { render, loadModels, loadQuota } = fixture(false)
+    await render(true)
+    await render(false)
+    expect(loadQuota).not.toHaveBeenCalled()
+    loadQuota.mockResolvedValue({ status: 'unsupported' })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(HARNESS_SETTINGS_CHANGED, { detail: { appearance: { showQuota: true } } }))
+    })
+    await render(true)
+    await render(false)
+    expect(loadModels.mock.calls.filter(([, refresh]) => refresh === true)).toEqual([])
+  })
+
+  it('keeps the last successful reading on a failed background probe and retries next turn', async () => {
+    const { render, loadModels, loadQuota, quota, percent } = fixture()
+    await render(true)
+    loadModels.mockRejectedValueOnce(new Error('offline'))
+    await render(false)
+    expect(loadModels).toHaveBeenCalledWith('codex', true)
+    expect(percent()).toContain('75%')
+    loadQuota.mockResolvedValue(quota(45))
+    await render(true)
+    await render(false)
+    expect(percent()).toContain('55%')
+  })
+
+  it('keeps a dated reading after a transient quota failure but clears it for unsupported providers', async () => {
+    const { render, loadQuota, percent } = fixture()
+    await render(true)
+    loadQuota.mockResolvedValueOnce({ status: 'unavailable' })
+    await render(false)
+    expect(percent()).toContain('75%')
+    await render(true)
+    loadQuota.mockRejectedValueOnce(new Error('offline'))
+    await render(false)
+    expect(percent()).toContain('75%')
+    await render(true)
+    loadQuota.mockResolvedValueOnce({ status: 'unsupported' })
+    await render(false)
+    expect(percent()).toBeUndefined()
+  })
+
+  it('waits for a manual refresh before reading quota, even after a turn just finished', async () => {
+    const { render, loadModels, loadQuota, catalog, quota, percent } = fixture()
+    await render(true)
+    await render(false)
+    const probe = Promise.withResolvers<typeof catalog>()
+    loadModels.mockImplementationOnce(() => probe.promise)
+    loadQuota.mockClear()
+    const button = container.querySelector<HTMLButtonElement>('[data-composer-quota-ring] button')!
+    await act(async () => { button.click() })
+    expect(loadModels).toHaveBeenLastCalledWith('codex', true)
+    expect(loadQuota).not.toHaveBeenCalled()
+    loadQuota.mockResolvedValue(quota(75))
+    await act(async () => { probe.resolve(catalog) })
+    expect(percent()).toContain('25%')
+  })
+
+  it('ignores a late probe after switching to another session', async () => {
+    const { render, loadModels, loadQuota, catalog } = fixture()
+    await render(true)
+    const probe = Promise.withResolvers<typeof catalog>()
+    loadModels.mockImplementationOnce(() => probe.promise)
+    await render(false)
+    await render(false, { sessionId: 'other' })
+    loadQuota.mockClear()
+    await act(async () => { probe.resolve(catalog) })
+    expect(loadQuota).not.toHaveBeenCalled()
+  })
+})
+
 describe('ComposerQuotaRing UI', () => {
   it('renders the ring and grouped CPA-style hover card and invokes onRefresh on click', async () => {
     const now = Date.UTC(2026, 11, 27, 4, 0, 0)
