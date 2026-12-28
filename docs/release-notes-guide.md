@@ -97,7 +97,7 @@
 ## 四、README 最新动态（News）编写规范
 
 1. **精选重磅正式功能**：只放本版最值得展示的 3–4 项核心正式功能与主要扩展升级，不塞细节修复，**不提及实验性功能**。
-2. **附带配图或架构示意图**：在 `README.md` / `README.en.md` 动态区右侧展示栏顶部同步放入新版截图或中英双语 SVG 示意图（`assets/news-vX.Y.Z-zh.svg` / `assets/news-vX.Y.Z-en.svg` 或 PNG）。
+2. **附带配图或架构示意图**：在 `README.md` / `README.en.md` 动态区右侧展示栏顶部同步放入新版高清 PNG 截图或中英双语示意图（`assets/news-vX.Y.Z-zh.png` / `assets/news-vX.Y.Z-en.png`，优先使用 PNG 以确保跨系统字体一致并规避 GitHub SVG 代理与缓存问题）。
 3. **中英同步与折叠规则**：
    - `README.md` 与 `README.en.md` 必须保持相同的 `YYYY-MM-DD · vX.Y.Z` 顺序。
    - 仅最新两条 `<details>` 保留 `open` 属性，第三条起折叠。

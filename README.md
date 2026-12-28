@@ -119,7 +119,7 @@
       </details>
     </td>
     <td width="36%" valign="top" align="center">
-      <img src="assets/news-v0.1.28-zh.svg" alt="DSH Together v0.1.28 核心新特性示意图：按插件共享提示词与工具、工具执行自动摘要、费用与缓存洞察" width="100%" />
+      <img src="assets/news-v0.1.28-zh.png" alt="DSH Together v0.1.28 核心新特性示意图：按插件共享提示词与工具、工具执行自动摘要、费用与缓存洞察" width="100%" />
       <p align="center"><sub><strong>v0.1.28 核心升级一览</strong><br />按插件共享能力 + 工具自动摘要 + 费用与分叉</sub></p>
       <br />
       <img src="assets/news-style-plus.png" alt="外观风格（Style Plus）实机界面：悬浮层级架构、液态玻璃材质、Together 星轨动态画布与 Bento 起始页看板" width="100%" />

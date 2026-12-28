@@ -119,7 +119,7 @@ Unite **DeepSeek Harness, Codex, Claude Code, ZCode, GitHub Copilot, OpenCode, A
       </details>
     </td>
     <td width="36%" valign="top" align="center">
-      <img src="assets/news-v0.1.28-en.svg" alt="DSH Together v0.1.28 highlights: plugin-level prompt and tool sharing, automatic tool summaries, cost insights, and native fork" width="100%" />
+      <img src="assets/news-v0.1.28-en.png" alt="DSH Together v0.1.28 highlights: plugin-level prompt and tool sharing, automatic tool summaries, cost insights, and native fork" width="100%" />
       <p align="center"><sub><strong>v0.1.28 Key Highlights</strong><br />Plugin-level sharing + Auto summaries + Cost &amp; Fork</sub></p>
       <br />
       <img src="assets/news-style-plus.png" alt="Style Plus live interface: Layered layout, Liquid glass material, Together orbital constellation canvas, and Bento start-page dashboard" width="100%" />
