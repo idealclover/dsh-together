@@ -37,7 +37,7 @@
   <text x="56" y="196" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11">Unified toggle · Auto-enabled</text>
 
   <!-- Arrow -->
-  <line x1="264" y1="165" x2="338" y2="165" stroke="url(#accent)" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="264" y="163.5" width="72" height="3" rx="1.5" fill="url(#accent)"/>
   <polygon points="344,165 334,159 334,171" fill="#8b5cf6"/>
   <text x="302" y="154" text-anchor="middle" fill="#a5b4fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="600">1-Click Share</text>
 
@@ -58,7 +58,7 @@
   <text x="42" y="284" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12">Readable labels + multi-model translation</text>
 
   <rect x="42" y="298" width="252" height="34" rx="8" fill="#0f172a" stroke="#334155"/>
-  <text x="54" y="319" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">run_cmd: git diff --stat && vitest...</text>
+  <text x="54" y="319" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">run_cmd: git diff &amp;&amp; vitest run</text>
 
   <line x1="168" y1="334" x2="168" y2="347" stroke="#38bdf8" stroke-width="2"/>
   <polygon points="168,351 163,344 173,344" fill="#38bdf8"/>
@@ -81,5 +81,5 @@
 
   <rect x="346" y="350" width="252" height="36" rx="8" fill="#0f172a" stroke="#6366f1" stroke-opacity="0.45"/>
   <rect x="356" y="362" width="8" height="8" rx="4" fill="url(#greenGrad)"/>
-  <text x="372" y="372" fill="#e2e8f0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">All companion extensions ready for DSH 0.4.0</text>
+  <text x="372" y="372" fill="#e2e8f0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11">Companion extensions ready for DSH 0.4.0</text>
 </svg>
