@@ -8,7 +8,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 import type { HarnessEvent, HarnessSteerSink } from '../src/contracts.ts'
 import { DshTurnProjector } from '../src/projector.ts'
-import { transcriptContent } from '../src/harness-progress.ts'
+import { harnessProgressOf, transcriptContent } from '../src/harness-progress.ts'
 import { testSession } from './harness.ts'
 import {
   CodexAppServerProtocol,
@@ -615,6 +615,54 @@ describe('CodexAppServerProtocol recovery', () => {
     }
   })
 
+  it.each(['live', 'follow'] as const)('keeps only the last nonempty Codex final answer as reply text (%s)', async delivery => {
+    const session = testSession('/tmp', 'codex-replaced-final')
+    session.append('turn/start', { turn: 1 })
+    const projector = new DshTurnProjector(session, 1, 1, 'codex', 'gpt-5.6-luna')
+    projector.begin([createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'check' }] })])
+    const turnId = 'turn-1'
+    const answer = (id: string, text: string) => ({ id, type: 'agentMessage', phase: 'final_answer', text })
+    const items = [
+      answer('early', 'Checking the logs.'),
+      { type: 'commandExecution', id: 'cmd', command: 'pwd', status: 'completed', exitCode: 0, aggregatedOutput: '/tmp' },
+      answer('last', 'Found the cause.'),
+      answer('empty', '   '),
+    ]
+    const connection = connect(method => {
+      if (method === 'initialize') return { userAgent: 'fake-codex' }
+      if (method === 'thread/resume') return { thread: { id: 'thread-1' } }
+      if (method === 'turn/start') return { turn: { id: turnId } }
+      if (method === 'thread/turns/list') return { data: [{ id: turnId, status: 'completed', items }] }
+      throw new Error(`unexpected request ${method}`)
+    }, { emit: event => projector.accept(event) })
+    try {
+      await connection.protocol.initialize()
+      if (delivery === 'follow') {
+        await connection.protocol.follow(turnId, { pollMs: 0, deadlineMs: 0 })
+      } else {
+        const started = Promise.withResolvers<void>()
+        const running = connection.protocol.run('go', [], () => { started.resolve() })
+        await started.promise
+        for (const item of items) connection.server.notify('item/completed', { threadId: 'thread-1', turnId, item })
+        connection.server.notify('turn/completed', { threadId: 'thread-1', turn: { id: turnId, status: 'completed' } })
+        await running
+      }
+      projector.finish()
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      const messages = session.deriveMessages().filter(message => message.role === 'assistant')
+      expect(messages.flatMap(message => message.content.filter(block => block.type === 'text'))).toEqual([
+        { type: 'text', text: 'Found the cause.' },
+      ])
+      expect(messages.flatMap(harnessProgressOf)).toMatchObject([{ id: 'early', text: 'Checking the logs.' }])
+      expect(messages.at(-1)?.source.replayState).toMatchObject({ phase: 'final', nativeMessageId: 'last' })
+    } finally {
+      connection.protocol.close()
+      connection.server.close()
+      connection.clientInput.destroy()
+      connection.clientOutput.destroy()
+    }
+  })
+
   it('recovers only the outstanding usage of the followed turn from the rollout tail', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-codex-usage-'))
     const path = join(root, 'rollout-fixture-thread-1.jsonl')
@@ -838,7 +886,7 @@ describe('CodexAppServerProtocol recovery', () => {
         'codex:partial', 'codex:unplaced', 'Done.',
       ])
       expect(session.deriveMessages().flatMap(message => message.role === 'assistant'
-        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : [])).toEqual(['Trying now.', 'Done.'])
+        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : [])).toEqual(['Done.'])
       expect(projector.progress().lastNativeItemId).toBe('answer')
     } finally {
       connection.protocol.close()

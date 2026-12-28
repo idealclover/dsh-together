@@ -4,12 +4,12 @@ import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm'
 /** The original position lets transcript exports restore the order of native items. */
 export type HarnessProgress = { readonly id: string; readonly index: number; readonly text: string }
 
-/** Keep a narration-only step visible when the provider never delivered a separate tool call or answer. */
-export function separateHarnessProgress(blocks: ContentBlock[], progress: HarnessProgress[]) {
+/** Keep the only reply visible unless the provider explicitly continues after a redirect. */
+export function separateHarnessProgress(blocks: ContentBlock[], progress: HarnessProgress[], continuing = false) {
   if (progress.length > 0) {
     const positions = new Set(progress.map(row => row.index))
     const content = blocks.filter((_, index) => !positions.has(index))
-    if (content.some(block => block.type === 'tool-call' || (block.type === 'text' && block.text.trim() !== ''))) {
+    if (continuing || content.some(block => block.type === 'tool-call' || (block.type === 'text' && block.text.trim() !== ''))) {
       return { content, progress }
     }
   }

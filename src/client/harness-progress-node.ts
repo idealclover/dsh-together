@@ -1,9 +1,24 @@
 /** Render settled external-harness commentary inside the host's own turn disclosure. */
-import type { ChatNode } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ChatNode, ChatSnapshot } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { harnessProgressOf, type HarnessProgress } from '../harness-progress.ts'
 
 export const HARNESS_PROGRESS_NODE = 'federated-harness-progress'
+
+/**
+ * Chat keeps turns with interleaved human input open. Share one disclosure
+ * among their progress rows, leaving each row at its original position.
+ * The first row's identity is scoped to the loaded conversation and turn.
+ */
+export function steeredProgressHead(chat: ChatSnapshot, key: string): readonly HarnessProgress[] | undefined {
+  const process = chat.nodes.processSource(key).getSnapshot()
+  if (!process?.turnClosed || !process.hasInterleavedInput || process.spec.answerAnchorSeq === null) return
+  const location = chat.nodes.get(key)?.location
+  if (location?.kind !== 'step') return
+  const reason = location.turn.end?.data.reason.kind
+  if (reason !== 'completed' && reason !== 'blocked') return
+  return chat.nodes.turnDataSource(process.turn, HARNESS_PROGRESS_NODE).getSnapshot()[0]?.rows
+}
 
 interface ProgressState {
   readonly anchorSeq: number

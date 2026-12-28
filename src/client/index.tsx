@@ -399,7 +399,9 @@ export function apply(ctx: ClientContext): void {
     scope.effect(() => scope.uiConversation.events.register(harnessProgressDefinition), 'federated-harness: harness progress')
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({
       name: 'conversation.chat.node', key: HARNESS_PROGRESS_NODE, locale: NS,
-    }, ({ node, t }) => <HarnessProgressRows rows={node.data.rows} t={t} />))
+    }, ({ node, t, useChat, turnProcess }) => (
+      <HarnessProgressRows node={node} t={t} useChat={useChat} turnProcess={turnProcess} />
+    )))
     scope.effect(() => scope.uiConversation.events.register(memberRouteDefinition), 'federated-harness: member route')
     scope.effect(() => scope.uiConversation.events.register(memberActivityDefinition), 'federated-harness: member activity node')
     // Recorded member calls render on the Desktop's own registered Tool cards.

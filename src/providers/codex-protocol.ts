@@ -1283,7 +1283,15 @@ export class CodexAppServerProtocol {
 
   private projectItemEvent(event: HarnessEvent, item: JsonObject): void {
     if (event.type === 'assistant' && item.type === 'agentMessage' && event.phase !== 'commentary') {
-      if (this.pendingAnswer !== undefined && this.pendingAnswer.id !== event.id) this.publishAnswer()
+      if (this.pendingAnswer !== undefined && this.pendingAnswer.id !== event.id) {
+        // One turn may contain an early final_answer followed by more work and
+        // another final_answer. Keep the superseded item in progress history.
+        if (this.pendingAnswer.phase === 'final' && event.phase === 'final') {
+          if (!event.content.some(block => block.type === 'text' && block.text.trim() !== '')) return
+          this.pendingAnswer = { ...this.pendingAnswer, phase: 'commentary' }
+        }
+        this.publishAnswer()
+      }
       this.pendingAnswer ??= event
       return
     }
