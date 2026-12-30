@@ -12,6 +12,7 @@ import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import type { HarnessId, HarnessProvider } from '../src/contracts.ts'
 import { AcpManagedProvider, ANTIGRAVITY_ACP } from '../src/providers/acp.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
+import { harnessProgressOf, transcriptContent } from '../src/harness-progress.ts'
 import { testSession } from './harness.ts'
 
 const roots: string[] = []
@@ -245,8 +246,13 @@ describe('mid-turn steering', () => {
       ['session/cancel', 'native-1'], ['session/prompt', 'native-1'],
     ])
     expect(requests.at(-1)?.params.prompt?.[0]?.text).toContain('Change direction.')
-    expect(session.snapshotEvents().flatMap(event => event.type === 'user/message' ? [textOf(event.data)]
-      : event.type === 'assistant/message' ? event.data.message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+    const events = session.snapshotEvents()
+    const replies = events.flatMap(event => event.type === 'assistant/message' ? [event.data.message] : [])
+    expect(replies.flatMap(harnessProgressOf).map(row => row.text)).toEqual(['Started original request.'])
+    expect(replies.flatMap(reply => reply.content.flatMap(block => block.type === 'text' ? [block.text] : [])))
+      .toEqual(['Followed the new instruction.'])
+    expect(events.flatMap(event => event.type === 'user/message' ? [textOf(event.data)]
+      : event.type === 'assistant/message' ? transcriptContent(event.data.message).flatMap(block => block.type === 'text' ? [block.text] : [])
         : [])).toEqual(['Start here.', 'Started original request.', 'Change direction.', 'Followed the new instruction.'])
   })
 

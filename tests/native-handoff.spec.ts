@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { createUserMessage, LlmAdapter, LlmRuntime, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, LlmAdapter, LlmRuntime, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import SessionStore, { Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -14,11 +14,11 @@ import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import type { HarnessProvider, HarnessTurnRequest } from '../src/contracts.ts'
 import { DEFAULT_HANDOFF_LIMITS, type HandoffEnvelope, type HandoffMode } from '../src/handoff-v2.ts'
 import { DshTurnProjector } from '../src/projector.ts'
-import { nativeHandoffInject } from '../src/native-handoff.ts'
+import { handoffCompactionOptions, nativeHandoffInject } from '../src/native-handoff.ts'
 import { FederatedHarnessRuntime } from '../src/runtime.ts'
 import { resolveHandoffDirectory } from '../src/state.ts'
 import { summarizeHandoffPrompt } from '../src/summarize.ts'
-import { testAgent, testSession } from './harness.ts'
+import { testAgent } from './harness.ts'
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -88,8 +88,13 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   await ctx.plugin(Object.assign((scope: Context) => {
     original = new BasicCompactionEngine(scope, {
       auto: options.auto ?? false, headroomTokens: 0, retainTokens: 0, maxTokens: 128,
+      ...handoffCompactionOptions(),
+      // The 0.3 engine cannot fall back from the last federated reply to the selected native adapter.
+      ...('retainTail' in BasicCompactionEngine.Config.dict ? {} : {
+        summarizationProvider: oldRoute.provider, summarizationModel: oldRoute.model,
+      }),
     })
-  }, { inject: ['llm', 'tokenMeter', 'sessions'] }))
+  }, { inject: BasicCompactionEngine.inject }))
   const settingsPath = join(root, 'settings.json')
   const limits = { ...DEFAULT_HANDOFF_LIMITS, summaryBudgetTokens: 512, summaryTurnTimeoutMs: options.timeout ?? 2000 }
   await ctx.plugin((scope) => {
@@ -116,6 +121,8 @@ async function fixture(mode: HandoffMode = 'summary', options: {
   })
   const session = ctx.sessions.create(SessionId('native-handoff-test'), { meta: { cwd: root, delegationDepth: 0 } })
   const agent = testAgent(ctx, session)
+  // 0.4 can fall back to the selected model when the last reply has no local adapter.
+  if (options.header) Object.assign(agent, { options: oldRoute, model: { current: () => oldRoute } })
   await ctx.federatedHarness.select(agent, 'claude', 'default')
   session.append('turn/start', { turn: 1 })
   const projector = new DshTurnProjector(session, 1, 1, 'claude', 'deepseek-v4.1-flash')
@@ -338,13 +345,21 @@ describe('external-to-DSH handoff', () => {
     reopen(f.session)
     // A subsequent native request (or another session using the same signal)
     // still reaches the adapter for a regular DSH compaction.
-    const session = testSession(f.root, 'ordinary-dsh-pressure')
-    const agent = testAgent(f.ctx, session)
+    const session = f.ctx.sessions.create(SessionId('ordinary-dsh-pressure'), { meta: { cwd: f.root, delegationDepth: 0 } })
+    const agent = Object.assign(testAgent(f.ctx, session), { model: { current: () => oldRoute } })
     session.append('request/header', { header: { config: oldRoute }, reason: 'initial' })
-    session.append('user/message', user('history '.repeat(63_000)), { surfaceOp: 'append' })
-    session.append('user/message', user('continue'), { surfaceOp: 'append' })
+    // 0.4 only compacts answered history. The pending prompt stays on the surface.
     session.append('turn/start', { turn: 1 })
-    await testPreStep(f.ctx, f.ctx, 'agent/pre-step', { ...f.payload, agent, turn: 1 }, f.next)
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('user/message', user('history '.repeat(63_000)), { surfaceOp: 'append' })
+    session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({
+      source: oldRoute, content: [{ type: 'text', text: 'Done.' }],
+    }) }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('user/message', user('continue'), { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 2 })
+    await testPreStep(f.ctx, f.ctx, 'agent/pre-step', { ...f.payload, agent, turn: 2 }, f.next)
     expect(f.old.call).toHaveBeenCalledOnce()
     expect(session.snapshotEvents().some(row => row.type === 'compaction/summary')).toBe(true)
   })
@@ -541,7 +556,7 @@ describe('external-to-DSH handoff', () => {
     expect(nativeHandoffInject({ manual: true }, ['llm', 'tokenMeter', 'sessions', 'sessionProjections'])).toEqual(['tokenMeter', 'sessions', 'sessionProjections'])
     expect(nativeHandoffInject({}, { required: ['llm', 'tokenMeter', 'sessions', 'sessionProjections'], optional: ['toolResultPruner'] }))
       .toEqual(['tokenMeter', 'sessionProjections'])
-    expect(nativeHandoffInject({}, undefined)).toEqual(['tokenMeter'])
-    expect(nativeHandoffInject({ manual: true }, undefined)).toEqual(['tokenMeter', 'sessions'])
+    expect(nativeHandoffInject({}, null)).toEqual(['tokenMeter'])
+    expect(nativeHandoffInject({ manual: true }, null)).toEqual(['tokenMeter', 'sessions'])
   })
 })

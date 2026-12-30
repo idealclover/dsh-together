@@ -59,6 +59,16 @@ export function nativeHandoffInject(
   return [...services]
 }
 
+// The 0.4 compactor can re-quote large tool outputs after our bounded
+// handoff. We supply the entire checkpoint and make no native summary call.
+export function handoffCompactionOptions() {
+  const fields = BasicCompactionEngine.Config?.dict ?? {}
+  return {
+    ...('retainTail' in fields ? { retainTail: true, retainTokens: 0 } : {}),
+    ...('minSummaryTokens' in fields ? { minSummaryTokens: 1 } : {}),
+  }
+}
+
 /** Official transaction with the configured federated handoff as its summary. */
 export class NativeHandoffCompaction extends BasicCompactionEngine {
   // Follow the host's engine: the service list differs between DSH versions.
@@ -70,7 +80,7 @@ export class NativeHandoffCompaction extends BasicCompactionEngine {
   }>()
 
   constructor(ctx: Context) {
-    super(ctx, { auto: false })
+    super(ctx, { auto: false, ...handoffCompactionOptions() })
   }
 
   /**
